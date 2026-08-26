@@ -11,7 +11,7 @@ const jobPanel = await readFile(new URL('../src/components/hosts/AgentJobPanel.t
 const hostDetail = await readFile(new URL('../src/pages/HostDetail.tsx', import.meta.url), 'utf8')
 const hostsPage = await readFile(new URL('../src/pages/Hosts.tsx', import.meta.url), 'utf8')
 
-assert.match(installer, /export const AGENT_VERSION = 'v2\.10\.20'/, 'agent version should include Windows scheduled-task watchdog recovery')
+assert.match(installer, /export const AGENT_VERSION = 'v2\.10\.30'/, 'agent version should include legacy Windows service collection compatibility')
 assert.match(installer, /OPS_AGENT_SELF_UPDATE_MARKER/, 'agent packages should include a self-update validation marker')
 assert.match(installer, /export function buildAgentUpdatePackage/, 'server should build agent update packages')
 assert.match(installer, /def perform_update_job\(job\):/, 'linux agent should support self-update jobs')
@@ -24,6 +24,8 @@ assert.match(installer, /Install-AgentUpdatePackage \$targetVersion \$tempPath \
 assert.match(installer, /Start-Process -FilePath 'powershell\.exe'/, 'windows self-update should start the detached updater outside the running agent process')
 assert.match(installer, /Move-Item -LiteralPath \$tempPath -Destination \$scriptPath -Force/, 'windows updater should replace the agent script after the current run exits')
 assert.match(installer, /windowsAgentTaskRepairTemplate/, 'direct Windows updates should schedule detached task repair')
+assert.match(installer, /schtasks\.exe \/End \/TN OpsPlatformAgent/, 'Windows task repair should stop the old in-memory Agent before recreating the task')
+assert.match(installer, /CommandLine\) -like '\*ops-platform-agent\.ps1\*'/, 'Windows task repair should terminate orphaned Agent PowerShell processes')
 assert.match(installer, /windowsAgentWatchdogTemplate/, 'Windows agents should embed an independent task watchdog')
 assert.match(installer, /OpsPlatformAgentWatchdog/, 'Windows agents should install the watchdog as a separate scheduled task')
 assert.match(installer, /\$staleSeconds = 180/, 'the watchdog should recover a stuck Agent before the five-minute offline threshold')

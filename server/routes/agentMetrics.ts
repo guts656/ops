@@ -721,6 +721,18 @@ router.post('/hosts/:id/services', async (req, res, next) => {
 
     const { services } = servicesSchema.parse(req.body)
     const count = await ingestHostServices(auth.host.id, services)
+    if (services.length > 0 && count === 0) {
+      console.warn('[agent-services] all reported services were filtered', {
+        hostId: auth.host.id,
+        received: services.length,
+        sample: [...services.filter((service) => /ice|mysql|tomcat|xmonitor/i.test(service.name)).slice(0, 8), ...services.slice(0, 3)].map((service) => {
+          const metadata = service.metadata && typeof service.metadata === 'object' && !Array.isArray(service.metadata)
+            ? service.metadata as Record<string, unknown>
+            : {}
+          return { name: service.name, path: metadata.path, systemService: metadata.systemService, registryError: metadata.registryError }
+        }),
+      })
+    }
     await touchAgentHeartbeat(auth.host.id)
     res.json({ ok: true, count })
   } catch (error) {

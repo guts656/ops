@@ -3,7 +3,7 @@ import { create } from 'zustand'
 import { addHosts, deleteHost as deleteHostApi, deleteHostService as deleteHostServiceApi, diagnoseAgentBackend as diagnoseAgentBackendApi, disableHostPullCredential as disableHostPullCredentialApi, downloadWindowsOfflineAgentPackage as downloadWindowsOfflineAgentPackageApi, getHostAgentJobs, getHostAuditLogs, getHostContainers, getHostDetail, getHostLogCollectionStatus, getHostOptions, getHostResourceTrend, getHostServiceEvents, getHostServices, ignoreHostService as ignoreHostServiceApi, pullHostMetrics as pullHostMetricsApi, queryHosts, queueAgentUpdateJobs as queueAgentUpdateJobsApi, refreshHostInfo as refreshHostInfoApi, reinstallAgent as reinstallAgentApi, remanageHost as remanageHostApi, repairAgentBackendRoutes as repairAgentBackendRoutesApi, restartAgent as restartAgentApi, restartHostService as restartHostServiceApi, saveHostPullCredential as saveHostPullCredentialApi, setHostMaintenance as setHostMaintenanceApi, startHostService as startHostServiceApi, stopHostService as stopHostServiceApi, testHostConnection as testHostConnectionApi, updateHost as updateHostApi } from '../api/hosts'
 import { getHostLogs } from '../api/logs'
 import type { HostContainerItem } from '../types/container'
-import type { AddHostFormValues, AgentBackendDiagnosisResult, AgentJob, AgentUpdateJobsResult, BatchAddResult, EditHostValues, Host, HostAuditLog, HostConnectionValues, HostFilters, HostLogCollectionStatus, HostMaintenanceValues, HostResourcePoint } from '../types/host'
+import type { AddHostFormValues, AgentBackendDiagnosisResult, AgentJob, AgentUpdateJobsResult, BatchAddResult, BatchHostActionResult, EditHostValues, Host, HostAuditLog, HostConnectionValues, HostFilters, HostLogCollectionStatus, HostMaintenanceValues, HostResourcePoint } from '../types/host'
 import type { AppLog } from '../types/log'
 import type { HostServiceItem, ServiceEventItem } from '../types/service'
 
@@ -21,6 +21,7 @@ interface HostStore {
   filters: HostFilters
   groups: string[]
   tags: string[]
+  agentVersions: string[]
   addModalOpen: boolean
   batchResults: BatchAddResult[]
   loading: boolean
@@ -37,6 +38,8 @@ interface HostStore {
   updateHost: (id: string, values: EditHostValues) => Promise<void>
   deleteHost: (id: string) => Promise<void>
   setHostMaintenance: (id: string, values: HostMaintenanceValues) => Promise<void>
+  batchSetMaintenance: (ids: string[], values: HostMaintenanceValues) => Promise<BatchHostActionResult>
+  batchUpdateTags: (ids: string[], tags: string[], mode: 'add' | 'remove') => Promise<BatchHostActionResult>
   remanageHost: (id: string) => Promise<void>
   refreshHostInfo: (id: string, credentials: HostConnectionValues) => Promise<void>
   pullHostMetrics: (id: string, credentials: HostConnectionValues) => Promise<void>
@@ -63,6 +66,24 @@ async function refreshAuditLogs() {
   return getHostAuditLogs()
 }
 
+async function runHostBatchAction(targets: Host[], action: (host: Host) => Promise<Host>) {
+  const settled = await Promise.allSettled(targets.map(action))
+  const updatedHosts: Host[] = []
+  const result: BatchHostActionResult = { succeededIds: [], failed: [] }
+
+  settled.forEach((item, index) => {
+    const host = targets[index]
+    if (item.status === 'fulfilled') {
+      updatedHosts.push(item.value)
+      result.succeededIds.push(host.id)
+      return
+    }
+    result.failed.push({ hostId: host.id, message: item.reason instanceof Error ? item.reason.message : '操作失败' })
+  })
+
+  return { updatedHosts, result }
+}
+
 export const useHostStore = create<HostStore>((set, get) => ({
   hosts: [],
   resourceTrend: [],
@@ -76,6 +97,7 @@ export const useHostStore = create<HostStore>((set, get) => ({
   filters: {},
   groups: [],
   tags: [],
+  agentVersions: [],
   addModalOpen: false,
   batchResults: [],
   loading: false,
@@ -83,7 +105,7 @@ export const useHostStore = create<HostStore>((set, get) => ({
   async load() {
     set({ loading: true })
     const [hosts, auditLogs, options] = await Promise.all([queryHosts(get().filters), getHostAuditLogs(), getHostOptions()])
-    set({ hosts, auditLogs, groups: options.groups, tags: options.tags, loading: false })
+    set({ hosts, auditLogs, groups: options.groups, tags: options.tags, agentVersions: options.agentVersions, loading: false })
   },
   async refreshHosts() {
     const hosts = await queryHosts(get().filters)
@@ -134,6 +156,7 @@ export const useHostStore = create<HostStore>((set, get) => ({
       auditLogs,
       groups: options.groups,
       tags: options.tags,
+      agentVersions: options.agentVersions,
       batchResults,
       addModalOpen: failedCount > 0 || pendingCount > 0,
     }))
@@ -153,7 +176,7 @@ export const useHostStore = create<HostStore>((set, get) => ({
   async updateHost(id, values) {
     const updated = await updateHostApi(id, values)
     const [auditLogs, options] = await Promise.all([refreshAuditLogs(), getHostOptions()])
-    set((state) => ({ hosts: replaceHost(state.hosts, updated), selectedHost: state.selectedHost?.id === id ? updated : state.selectedHost, auditLogs, groups: options.groups, tags: options.tags }))
+    set((state) => ({ hosts: replaceHost(state.hosts, updated), selectedHost: state.selectedHost?.id === id ? updated : state.selectedHost, auditLogs, groups: options.groups, tags: options.tags, agentVersions: options.agentVersions }))
   },
   async deleteHost(id) {
     await deleteHostApi(id)
@@ -170,6 +193,43 @@ export const useHostStore = create<HostStore>((set, get) => ({
     const updated = await setHostMaintenanceApi(current, values)
     const auditLogs = await refreshAuditLogs()
     set((state) => ({ hosts: replaceHost(state.hosts, updated), selectedHost: state.selectedHost?.id === id ? updated : state.selectedHost, auditLogs }))
+  },
+  async batchSetMaintenance(ids, values) {
+    const targets = get().hosts.filter((host) => ids.includes(host.id))
+    const { updatedHosts, result } = await runHostBatchAction(targets, (host) => setHostMaintenanceApi(host, values))
+    const auditLogs = await refreshAuditLogs()
+    set((state) => ({
+      hosts: updatedHosts.reduce((items, updated) => replaceHost(items, updated), state.hosts),
+      selectedHost: updatedHosts.find((host) => host.id === state.selectedHost?.id) ?? state.selectedHost,
+      auditLogs,
+    }))
+    return result
+  },
+  async batchUpdateTags(ids, tags, mode) {
+    const targets = get().hosts.filter((host) => ids.includes(host.id))
+    const { updatedHosts, result } = await runHostBatchAction(targets, (host) => {
+      const nextTags = mode === 'add'
+        ? Array.from(new Set([...host.tags, ...tags]))
+        : host.tags.filter((tag) => !tags.includes(tag))
+      return updateHostApi(host.id, {
+        hostname: host.hostname,
+        os: host.os,
+        osVersion: host.osVersion,
+        sshPort: host.sshPort,
+        group: host.group,
+        tags: nextTags,
+      })
+    })
+    const [auditLogs, options] = await Promise.all([refreshAuditLogs(), getHostOptions()])
+    set((state) => ({
+      hosts: updatedHosts.reduce((items, updated) => replaceHost(items, updated), state.hosts),
+      selectedHost: updatedHosts.find((host) => host.id === state.selectedHost?.id) ?? state.selectedHost,
+      auditLogs,
+      groups: options.groups,
+      tags: options.tags,
+      agentVersions: options.agentVersions,
+    }))
+    return result
   },
   async remanageHost(id) {
     const current = get().hosts.find((host) => host.id === id) ?? get().selectedHost

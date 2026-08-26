@@ -1,16 +1,18 @@
-import { CloudServerOutlined, PlusOutlined, WarningOutlined, CheckCircleOutlined, ToolOutlined, SyncOutlined } from '@ant-design/icons'
-import { Button, Card, Col, Form, Input, Popconfirm, Progress, Row, Segmented, Select, Space, Statistic, Table, Tabs, Tag, Typography, message } from 'antd'
+import { CloudServerOutlined, PlusOutlined, TagsOutlined, WarningOutlined, CheckCircleOutlined, ToolOutlined, SyncOutlined } from '@ant-design/icons'
+import { Alert, Button, Card, Col, Form, Input, Modal, Popconfirm, Progress, Row, Segmented, Select, Space, Statistic, Table, Tabs, Tag, Typography, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { useEffect, useState } from 'react'
+import type { Key } from 'react'
 import { useNavigate } from 'react-router-dom'
 import PermissionGate from '../components/auth/PermissionGate'
 import AddHostModal from '../components/AddHostModal'
 import HostAuditLogPanel from '../components/hosts/HostAuditLogPanel'
+import EditableTagsInput from '../components/hosts/EditableTagsInput'
 import HostMaintenanceModal from '../components/hosts/HostMaintenanceModal'
 import EditHostModal from '../components/hosts/EditHostModal'
 import LogCollectionRulePanel from '../components/hosts/LogCollectionRulePanel'
 import { PERMISSIONS } from '../config/permissions'
-import type { EditHostValues, Host, HostCategory, HostFilters } from '../types/host'
+import type { BatchHostActionResult, EditHostValues, Host, HostCategory, HostFilters } from '../types/host'
 import { useHostStore } from '../stores/hostStore'
 import { queueAgentUpdateJobs } from '../api/hosts'
 import { getHostCategory, hostCategoryColor } from '../utils/hostStatus'
@@ -31,6 +33,7 @@ export default function Hosts() {
     auditLogs,
     groups,
     tags,
+    agentVersions,
     loading,
     addModalOpen,
     batchResults,
@@ -45,8 +48,12 @@ export default function Hosts() {
     remanageHost,
     refreshHosts,
     setHostMaintenance,
+    batchSetMaintenance,
+    batchUpdateTags,
   } = useHostStore()
 
+  const [filterFormInstance] = Form.useForm<HostFilters>()
+  const [batchTagForm] = Form.useForm<{ tags: string[] }>()
   const [editingHost, setEditingHost] = useState<Host>()
   const [maintenanceHost, setMaintenanceHost] = useState<Host>()
   const [maintenanceLoading, setMaintenanceLoading] = useState(false)
@@ -54,6 +61,11 @@ export default function Hosts() {
   const [remanagingId, setRemanagingId] = useState<string>()
   const [activeCategory, setActiveCategory] = useState<HostCategoryFilter>('全部')
   const [bulkAgentUpdateLoading, setBulkAgentUpdateLoading] = useState(false)
+  const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([])
+  const [batchMaintenanceOpen, setBatchMaintenanceOpen] = useState(false)
+  const [batchTagsOpen, setBatchTagsOpen] = useState(false)
+  const [batchTagMode, setBatchTagMode] = useState<'add' | 'remove'>('add')
+  const [batchLoading, setBatchLoading] = useState(false)
 
   useEffect(() => {
     load()
@@ -125,6 +137,59 @@ export default function Hosts() {
     }
   }
 
+  const selectedIds = selectedRowKeys.map(String)
+  const selectedHosts = hosts.filter((host) => selectedIds.includes(host.id))
+  const hostsOutsideMaintenance = selectedHosts.filter((host) => !host.maintenance.active)
+  const hostsInMaintenance = selectedHosts.filter((host) => host.maintenance.active)
+
+  const reportBatchResult = (action: string, result: BatchHostActionResult) => {
+    setSelectedRowKeys(result.failed.map((item) => item.hostId))
+    if (result.failed.length) {
+      message.warning(`${action}：成功 ${result.succeededIds.length} 台，失败 ${result.failed.length} 台。${result.failed[0].message}`)
+      return
+    }
+    message.success(`${action}：已完成 ${result.succeededIds.length} 台`)
+  }
+
+  const submitBatchMaintenance = async (values: Parameters<typeof batchSetMaintenance>[1]) => {
+    setBatchLoading(true)
+    try {
+      const result = await batchSetMaintenance(hostsOutsideMaintenance.map((host) => host.id), values)
+      reportBatchResult('批量进入维护', result)
+      setBatchMaintenanceOpen(false)
+    } finally {
+      setBatchLoading(false)
+    }
+  }
+
+  const submitBatchExitMaintenance = async () => {
+    setBatchLoading(true)
+    try {
+      const result = await batchSetMaintenance(hostsInMaintenance.map((host) => host.id), { enabled: false })
+      reportBatchResult('批量退出维护', result)
+    } finally {
+      setBatchLoading(false)
+    }
+  }
+
+  const openBatchTags = (mode: 'add' | 'remove') => {
+    setBatchTagMode(mode)
+    batchTagForm.resetFields()
+    setBatchTagsOpen(true)
+  }
+
+  const submitBatchTags = async (values: { tags: string[] }) => {
+    setBatchLoading(true)
+    try {
+      const action = batchTagMode === 'add' ? '批量添加标签' : '批量移除标签'
+      const result = await batchUpdateTags(selectedIds, values.tags, batchTagMode)
+      reportBatchResult(action, result)
+      setBatchTagsOpen(false)
+    } finally {
+      setBatchLoading(false)
+    }
+  }
+
   const visibleHosts = activeCategory === '全部' ? hosts : hosts.filter((host) => getHostCategory(host) === activeCategory)
   const onlineCount = hosts.filter((host) => getHostCategory(host) === '在线').length
   const offlineCount = hosts.filter((host) => getHostCategory(host) === '离线').length
@@ -149,13 +214,34 @@ export default function Hosts() {
   ]
 
   const filterForm = (
-    <Form layout="inline" className="hosts-filter-form" onFinish={(values: HostFilters) => updateFilters(values)}>
+    <Form form={filterFormInstance} layout="inline" className="hosts-filter-form" onFinish={(values: HostFilters) => updateFilters(values)}>
       <Form.Item name="keyword"><Input allowClear placeholder="搜索 IP / 主机名" /></Form.Item>
       <Form.Item name="tag"><Select allowClear placeholder="标签" options={tags.map((value) => ({ label: value, value }))} /></Form.Item>
       <Form.Item name="group"><Select allowClear placeholder="主机组" options={groups.map((value) => ({ label: value, value }))} /></Form.Item>
-      <Form.Item><Space><Button type="primary" htmlType="submit">筛选</Button><Button onClick={() => updateFilters({})}>重置</Button></Space></Form.Item>
+      <Form.Item name="agentVersion"><Select allowClear placeholder="Agent 版本" options={agentVersions.map((value) => ({ label: value, value }))} /></Form.Item>
+      <Form.Item><Space><Button type="primary" htmlType="submit">筛选</Button><Button onClick={() => { filterFormInstance.resetFields(); void updateFilters({}) }}>重置</Button></Space></Form.Item>
     </Form>
   )
+
+  const batchToolbar = selectedHosts.length ? (
+    <Alert
+      type="info"
+      showIcon
+      style={{ marginBottom: 16 }}
+      message={(
+        <Space wrap>
+          <Typography.Text>已选择 {selectedHosts.length} 台主机</Typography.Text>
+          <PermissionGate permission={PERMISSIONS.HOSTS_MANAGE}>
+            <Button size="small" icon={<ToolOutlined />} disabled={!hostsOutsideMaintenance.length} onClick={() => setBatchMaintenanceOpen(true)}>进入维护</Button>
+            <Button size="small" disabled={!hostsInMaintenance.length} loading={batchLoading} onClick={submitBatchExitMaintenance}>退出维护</Button>
+            <Button size="small" icon={<TagsOutlined />} onClick={() => openBatchTags('add')}>添加标签</Button>
+            <Button size="small" onClick={() => openBatchTags('remove')}>移除标签</Button>
+          </PermissionGate>
+          <Button size="small" type="link" onClick={() => setSelectedRowKeys([])}>取消选择</Button>
+        </Space>
+      )}
+    />
+  ) : null
 
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
@@ -190,7 +276,7 @@ export default function Hosts() {
       </Row>
 
       <Tabs className="hosts-tabs" items={[
-        { key: 'list', label: '主机列表', children: <Card className="hosts-list-card" title="主机列表">{filterForm}<Segmented<HostCategoryFilter> value={activeCategory} onChange={setActiveCategory} options={['全部', '在线', '离线', '维护']} style={{ marginBottom: 16 }} /><Table className="hosts-table" rowKey="id" loading={loading} columns={columns} dataSource={visibleHosts} pagination={{ pageSize: 6 }} scroll={{ x: 1520 }} /></Card> },
+        { key: 'list', label: '主机列表', children: <Card className="hosts-list-card" title="主机列表">{filterForm}{batchToolbar}<Segmented<HostCategoryFilter> value={activeCategory} onChange={setActiveCategory} options={['全部', '在线', '离线', '维护']} style={{ marginBottom: 16 }} /><Table className="hosts-table" rowKey="id" loading={loading} columns={columns} dataSource={visibleHosts} pagination={{ pageSize: 6 }} rowSelection={{ selectedRowKeys, onChange: setSelectedRowKeys }} scroll={{ x: 1520 }} /></Card> },
         { key: 'log-rules', label: '日志采集配置', children: <LogCollectionRulePanel hosts={hosts} groups={groups} /> },
         { key: 'audit', label: '审计日志', children: <HostAuditLogPanel logs={auditLogs} /> },
       ]} />
@@ -198,6 +284,13 @@ export default function Hosts() {
       <AddHostModal open={addModalOpen} groups={groups} tags={tags} batchResults={batchResults} onCancel={closeAddModal} onSubmit={createHosts} onTestConnection={testConnection} />
       <EditHostModal open={Boolean(editingHost)} host={editingHost} groups={groups} tags={tags} loading={editing} onCancel={() => setEditingHost(undefined)} onSubmit={submitEdit} />
       <HostMaintenanceModal open={Boolean(maintenanceHost)} host={maintenanceHost} loading={maintenanceLoading} onCancel={() => setMaintenanceHost(undefined)} onSubmit={submitMaintenance} />
+      <HostMaintenanceModal open={batchMaintenanceOpen} host={hostsOutsideMaintenance[0]} title={`批量进入维护：${hostsOutsideMaintenance.length} 台主机`} loading={batchLoading} onCancel={() => setBatchMaintenanceOpen(false)} onSubmit={submitBatchMaintenance} />
+      <Modal title={batchTagMode === 'add' ? '批量添加标签' : '批量移除标签'} open={batchTagsOpen} onCancel={() => setBatchTagsOpen(false)} onOk={() => batchTagForm.submit()} confirmLoading={batchLoading} destroyOnHidden>
+        <Alert showIcon type="info" style={{ marginBottom: 16 }} message={`将为 ${selectedHosts.length} 台主机${batchTagMode === 'add' ? '添加' : '移除'}所选标签。`} />
+        <Form form={batchTagForm} layout="vertical" onFinish={submitBatchTags}>
+          <Form.Item name="tags" label="标签" rules={[{ required: true, message: '请选择或输入标签' }]}><EditableTagsInput options={tags} /></Form.Item>
+        </Form>
+      </Modal>
     </Space>
   )
 }

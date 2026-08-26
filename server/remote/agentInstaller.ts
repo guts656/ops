@@ -2,7 +2,7 @@ import type { AgentBackendCandidateResult, AgentInstallOptions, AgentOperationRe
 import { runSshCommand, testSshConnection } from './ssh.ts'
 import { runWinrmCommand, testWinrmConnection, uploadWinrmFile } from './winrm.ts'
 
-export const AGENT_VERSION = 'v2.10.20'
+export const AGENT_VERSION = 'v2.10.30'
 
 function toOperationResult(result: RemoteCommandResult): AgentOperationResult {
   return { ...result, status: result.success ? 'success' : 'failed' }
@@ -696,6 +696,13 @@ try {
     if ($match.Success) { $intervalMinutes = [Math]::Max(1, [Math]::Ceiling([double]$match.Groups[1].Value / 60)) }
   } catch {}
   $taskAction = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $scriptPath + '" once'
+  cmd.exe /c "schtasks.exe /End /TN OpsPlatformAgent >nul 2>nul" | Out-Null
+  try {
+    Get-WmiObject -Class Win32_Process -Filter "name = 'powershell.exe'" -ErrorAction SilentlyContinue | Where-Object {
+      ([string]$_.CommandLine) -like '*ops-platform-agent.ps1*' -and ([string]$_.CommandLine) -notlike '*ops-platform-agent-task-repair.ps1*'
+    } | ForEach-Object { $_.Terminate() | Out-Null }
+  } catch {}
+  Start-Sleep -Seconds 2
   $created = $false
   for ($attempt = 1; $attempt -le 30; $attempt += 1) {
     & schtasks.exe /Create /TN OpsPlatformAgent /SC MINUTE /MO $intervalMinutes /RU SYSTEM /RL HIGHEST /TR $taskAction /F | Out-Null
@@ -1202,33 +1209,35 @@ function Collect-Metrics {
   $uptime = Get-UptimeSeconds $os
   @{ cpu = $cpu; memory = $memory; disk = $disk; hostname = $env:COMPUTERNAME; osVersion = "$($os.Caption) $($os.Version)"; uptimeSeconds = $uptime; sampledAt = NowIso }
 }
-function Get-ServiceExecutablePath($pathName) {
-  if (([string]::IsNullOrEmpty(([string]$pathName).Trim()))) { return '' }
-  $expanded = [Environment]::ExpandEnvironmentVariables([string]$pathName).Trim()
-  if ($expanded.StartsWith('"')) {
-    $endQuote = $expanded.IndexOf('"', 1)
-    if ($endQuote -gt 1) { return $expanded.Substring(1, $endQuote - 1) }
-  }
-  $lower = $expanded.ToLowerInvariant()
-  $exeIndex = $lower.IndexOf('.exe')
-  if ($exeIndex -ge 0) { return $expanded.Substring(0, $exeIndex + 4) }
-  return ($expanded -split ' ')[0]
-}
-function Is-SystemService($service) {
-  $pathName = [string]$service.PathName
-  if (([string]::IsNullOrEmpty(([string]$pathName).Trim()))) { return $true }
-  $normalizedPathName = $pathName.ToLowerInvariant().Replace('/', '\')
-  if ($normalizedPathName.StartsWith('\systemroot\') -or $normalizedPathName.StartsWith('%systemroot%\')) { return $true }
-  $exePath = (Get-ServiceExecutablePath $pathName).ToLowerInvariant().Replace('/', '\')
-  $windowsDir = if ($env:SystemRoot) { $env:SystemRoot.ToLowerInvariant().Replace('/', '\') } else { 'c:\windows' }
-  $programFiles = [Environment]::GetFolderPath('ProgramFiles').ToLowerInvariant().Replace('/', '\')
-  $programFilesX86 = if (\${env:ProgramFiles(x86)}) { \${env:ProgramFiles(x86)}.ToLowerInvariant().Replace('/', '\') } else { '' }
-  return $exePath.StartsWith($windowsDir + '\') -or ($programFiles -and $exePath.StartsWith($programFiles + '\windows defender\')) -or ($programFilesX86 -and $exePath.StartsWith($programFilesX86 + '\windows defender\'))
-}
 function Collect-Services {
-  Get-OpsWmi 'Win32_Service' | Select-Object -First 200 | ForEach-Object {
-    $isSystem = Is-SystemService $_
-    @{ name = $_.Name; status = $_.State; pid = [int]$_.ProcessId; source = 'windows-service'; metadata = @{ displayName = $_.DisplayName; startMode = $_.StartMode; path = (Get-ServiceExecutablePath $_.PathName); systemService = $isSystem }; lastReportedAt = NowIso }
+  $serviceRows = @(Get-Service -ErrorAction Stop | Select-Object -First 500)
+  foreach ($service in $serviceRows) {
+    $pathName = ''
+    $startMode = 'Unknown'
+    $registryError = ''
+    $registryKey = $null
+    try {
+      $registryPath = 'SYSTEM\\CurrentControlSet\\Services\\' + [string]$service.Name
+      $registryKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($registryPath)
+      if ($registryKey) {
+        $pathName = [string]$registryKey.GetValue('ImagePath', '')
+        $startValue = $registryKey.GetValue('Start', -1)
+      } else {
+        $startValue = -1
+      }
+      switch ([int]$startValue) {
+        0 { $startMode = 'Boot' }
+        1 { $startMode = 'System' }
+        2 { $startMode = 'Auto' }
+        3 { $startMode = 'Manual' }
+        4 { $startMode = 'Disabled' }
+      }
+    } catch { $registryError = Compact-Text ([string]$_.Exception.Message) 500 } finally { if ($registryKey) { $registryKey.Close() } }
+    $expandedPath = [Environment]::ExpandEnvironmentVariables([string]$pathName).Trim()
+    $normalizedPath = $expandedPath.ToLowerInvariant().Replace('/', '\\').Trim('"')
+    $windowsDir = if ($env:SystemRoot) { $env:SystemRoot.ToLowerInvariant().Replace('/', '\\') } else { 'c:\\windows' }
+    $isSystem = (-not $normalizedPath) -or $normalizedPath.StartsWith($windowsDir + '\\') -or $normalizedPath.StartsWith('\\systemroot\\') -or $normalizedPath.StartsWith('%systemroot%\\')
+    @{ name = $service.Name; status = [string]$service.Status; source = 'windows-service'; metadata = @{ displayName = $service.DisplayName; startMode = $startMode; path = $pathName; systemService = $isSystem; registryError = $registryError }; lastReportedAt = NowIso }
   }
 }
 function Collect-ServiceEvents($state, $services) {

@@ -111,6 +111,12 @@ export interface HostFilters {
   status?: HostStatus
   tag?: string
   group?: string
+  agentVersion?: string
+}
+
+export interface BatchHostActionResult {
+  succeededIds: string[]
+  failed: Array<{ hostId: string; message: string }>
 }
 
 export interface AgentJob {

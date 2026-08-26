@@ -1,12 +1,13 @@
 import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
+import { buildAgentUpdatePackage } from '../server/remote/agentInstaller.ts'
 
 const source = await readFile(new URL('../server/remote/agentInstaller.ts', import.meta.url), 'utf8')
 const linuxSource = source.match(/cat >\/usr\/local\/bin\/ops-platform-agent <<'PY'\n([\s\S]*?)\nPY/)?.[1] ?? ''
 const windowsSource = source
 const windowsAgentSource = source.match(/@'\n([\s\S]*?)\n'@ \| Set-Content -Encoding UTF8 -Path \(Join-Path \$base 'ops-platform-agent\.ps1'\)/)?.[1] ?? ''
 
-assert.match(source, /export const AGENT_VERSION = 'v2\.10\.20'/, 'agent version should include watchdog recovery and local log match evidence support')
+assert.match(source, /export const AGENT_VERSION = 'v2\.10\.30'/, 'agent version should include legacy Windows service collection compatibility')
 assert.ok(windowsAgentSource, 'windows agent runtime script should be extractable from the installer template')
 assert.doesNotMatch(windowsAgentSource, /[^\x00-\x7F]/, 'windows agent runtime script should stay ASCII-only for legacy PowerShell encoding compatibility')
 assert.match(source, /def post_log_batches\(logs\):/, 'linux agent should upload logs in 100-row batches')
@@ -60,6 +61,21 @@ assert.match(linuxSource, /'docker', 'stats'/, 'linux agent should keep Docker s
 assert.match(linuxSource, /\/containers'/, 'linux agent should keep posting Docker containers')
 assert.match(linuxSource, /read_container_logs\(containers, state\)/, 'linux agent should keep Docker log collection')
 assert.match(windowsSource, /function Collect-Services/, 'windows agent should keep Windows service collection')
+assert.match(windowsSource, /Get-Service -ErrorAction Stop/, 'windows service collection should avoid Win32_Service queries that can hang on Windows 2008 R2')
+assert.match(windowsSource, /\[Microsoft\.Win32\.Registry\]::LocalMachine\.OpenSubKey/, 'windows service collection should bypass the PowerShell registry provider on legacy scheduled tasks')
+assert.match(windowsSource, /GetValue\('ImagePath', ''\)/, 'windows service collection should read ImagePath through the .NET registry API')
+assert.match(windowsSource, /GetValue\('Start', -1\)/, 'windows service collection should read start mode through the .NET registry API')
+assert.doesNotMatch(windowsAgentSource, /function Get-ServiceRegistryInfo/, 'PowerShell 2 service collection should avoid mutable helper PSObjects')
+assert.match(windowsAgentSource, /foreach \(\$service in \$serviceRows\)/, 'PowerShell 2 service collection should avoid pipeline script-block scope loss')
+assert.doesNotMatch(windowsAgentSource, /Get-Service[^\n]+ForEach-Object/, 'PowerShell 2 service collection should not use a ForEach-Object pipeline')
+assert.match(windowsAgentSource, /path = \$pathName; systemService = \$isSystem/, 'PowerShell 2 service metadata should use the directly read registry path')
+assert.match(windowsAgentSource, /registryError = \$registryError/, 'windows service metadata should expose bounded registry diagnostics')
+assert.doesNotMatch(windowsAgentSource, /Get-OpsWmi 'Win32_Service'/, 'windows service collection should not depend on the hanging Win32_Service provider')
+assert.doesNotMatch(windowsAgentSource, /Registry::HKEY_LOCAL_MACHINE/, 'windows scheduled service collection should not depend on a PowerShell registry provider drive')
+const generatedWindowsAgent = buildAgentUpdatePackage('Windows').script
+assert.match(generatedWindowsAgent, /SYSTEM\\CurrentControlSet\\Services\\/, 'generated Windows Agent should preserve registry path separators')
+assert.ok(generatedWindowsAgent.includes("Replace('/', '\\')"), 'generated Windows Agent should preserve path-normalization backslashes')
+assert.doesNotMatch(generatedWindowsAgent, /SYSTEMCurrentControlSetServices/, 'generated Windows Agent should not strip registry path separators')
 assert.match(windowsSource, /\/services"/, 'windows agent should keep posting Windows services')
 assert.match(windowsSource, /\/service-events"/, 'windows agent should keep posting Windows service events')
 assert.match(windowsSource, /Get-WinEvent -LogName \$logName -MaxEvents 500/, 'windows agent should collect a larger Windows Event Log window')

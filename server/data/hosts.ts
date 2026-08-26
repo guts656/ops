@@ -237,8 +237,8 @@ function credentialSecret(credentials: HostConnectionValues) {
 
 const INSTALL_TIMEOUT_MS = 180000
 const WINDOWS_INSTALL_TIMEOUT_MS = 180000
-const SELF_UPDATE_MIN_AGENT_VERSION = 'v2.10.8'
-const WINDOWS_SELF_UPDATE_MIN_AGENT_VERSION = 'v2.10.11'
+export const SELF_UPDATE_MIN_AGENT_VERSION = 'v2.10.8'
+export const WINDOWS_SELF_UPDATE_MIN_AGENT_VERSION = 'v2.10.11'
 const AGENT_UPDATE_RUNNING_TIMEOUT_MS = Math.max(10 * 60 * 1000, Number(process.env.OPS_AGENT_UPDATE_RUNNING_TIMEOUT_MS || 10 * 60 * 1000))
 
 function transportName(os: Host['os']) {
@@ -250,7 +250,7 @@ function parseAgentVersion(version: string) {
   return match ? match.slice(1).map((part) => Number(part)) : undefined
 }
 
-function isAgentVersionAtLeast(version: string, minimum: string) {
+export function isAgentVersionAtLeast(version: string, minimum: string) {
   const current = parseAgentVersion(version)
   const target = parseAgentVersion(minimum)
   if (!current || !target) return false
@@ -495,6 +495,7 @@ export async function queryHosts(filters: HostFilters) {
     where: {
       status: filters.status,
       group: filters.group,
+      agentVersion: filters.agentVersion,
       tags: filters.tag ? { has: filters.tag } : undefined,
       OR: keyword ? [{ ip: { contains: keyword } }, { hostname: { contains: keyword, mode: 'insensitive' } }] : undefined,
     },
@@ -531,10 +532,12 @@ export async function setHostMaintenance(id: string, values: HostMaintenanceValu
 }
 
 export async function getHostOptions() {
-  const hosts = await prisma.host.findMany({ select: { group: true, tags: true } })
+  const hosts = await prisma.host.findMany({ select: { group: true, tags: true, agentVersion: true } })
   const groups = Array.from(new Set([...hostGroups, ...hosts.map((host) => host.group).filter(Boolean)])).sort()
   const tags = Array.from(new Set([...hostTags, ...hosts.flatMap((host) => host.tags).filter(Boolean)])).sort()
-  return { groups, tags }
+  const agentVersions = Array.from(new Set(hosts.map((host) => host.agentVersion).filter(Boolean)))
+    .sort((left, right) => left.localeCompare(right, undefined, { numeric: true, sensitivity: 'base' }))
+  return { groups, tags, agentVersions }
 }
 
 export async function getHostAuditLogs() {
