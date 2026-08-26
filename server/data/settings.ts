@@ -1,6 +1,7 @@
 import type { Prisma } from '../../src/generated/prisma/client'
 import { prisma } from '../db/prisma'
 import { defaultDashboardTradingSessionSettings, normalizeDashboardTradingSessionSettings, type DashboardTradingSessionSettings } from '../utils/tradingSessions.ts'
+import { defaultServiceHealthSettings, normalizeServiceHealthSettings, type ServiceHealthSettings } from '../utils/serviceHealth.ts'
 
 export type OutboundNotificationChannel = '站内告警' | '企业微信' | '钉钉'
 
@@ -23,6 +24,7 @@ export interface OutboundNotificationSettings {
 
 export const OUTBOUND_NOTIFICATION_SETTING_KEY = 'outboundNotifications'
 export const DASHBOARD_TRADING_SESSION_SETTING_KEY = 'dashboardTradingSessions'
+export const SERVICE_HEALTH_SETTING_KEY = 'serviceHealth'
 
 type OutboundProvider = 'dingTalk' | 'weCom'
 
@@ -166,4 +168,19 @@ export async function saveDashboardTradingSessionSettings(input: DashboardTradin
     create: { key: DASHBOARD_TRADING_SESSION_SETTING_KEY, value: settings as unknown as Prisma.InputJsonValue },
   })
   return normalizeDashboardTradingSessionSettings(row.value)
+}
+
+export async function getServiceHealthSettings() {
+  const row = await prisma.appSetting.findUnique({ where: { key: SERVICE_HEALTH_SETTING_KEY } })
+  return normalizeServiceHealthSettings(row?.value ?? defaultServiceHealthSettings)
+}
+
+export async function saveServiceHealthSettings(input: ServiceHealthSettings) {
+  const settings = normalizeServiceHealthSettings(input)
+  const row = await prisma.appSetting.upsert({
+    where: { key: SERVICE_HEALTH_SETTING_KEY },
+    update: { value: settings as unknown as Prisma.InputJsonValue },
+    create: { key: SERVICE_HEALTH_SETTING_KEY, value: settings as unknown as Prisma.InputJsonValue },
+  })
+  return normalizeServiceHealthSettings(row.value)
 }

@@ -1,6 +1,7 @@
 import { prisma } from '../db/prisma'
-import { getDashboardTradingSessionSettings } from './settings.ts'
-import { isTradingTime } from '../utils/tradingSessions.ts'
+import { getDashboardTradingSessionSettings, getServiceHealthSettings } from './settings.ts'
+import { isResourceStatisticsTime } from '../utils/tradingSessions.ts'
+import { evaluateServiceHealth, isHostMaintenanceActive, normalizeServiceName, resolveServiceHealthPolicy, serviceImportanceWeight, serviceInstanceBucket, type ServiceStatusBucket } from '../utils/serviceHealth.ts'
 
 function percent(value: number, digits = 1) {
   return `${value.toFixed(digits)}%`
@@ -15,7 +16,6 @@ function clampScore(value: number) {
   return Math.max(0, Math.min(100, Math.round(value * 10) / 10))
 }
 
-type ServiceStatusBucket = 'healthy' | 'warning' | 'abnormal' | 'unknown'
 type ServiceAlertKind = 'log' | 'status' | 'other'
 
 type ServiceHostRow = {
@@ -30,6 +30,7 @@ type ServiceHostRow = {
   kind: 'service' | 'container'
   lastReportedAt: Date
   activeAlerts: number
+  inMaintenance: boolean
 }
 
 type ServiceAggregate = {
@@ -47,13 +48,6 @@ type ServiceAggregate = {
   otherAlerts: number
   errorLogsToday: number
   latestAlertAt?: Date
-}
-
-function normalizeServiceName(name: string) {
-  const value = String(name || '').trim()
-  const withoutPrefix = value.startsWith('container:') ? value.slice('container:'.length) : value
-  const swarmTaskName = withoutPrefix.match(/^(.+)\.\d+\.[a-z0-9]{8,}$/i)
-  return swarmTaskName ? swarmTaskName[1] : withoutPrefix
 }
 
 function labelsObject(value: unknown) {
@@ -80,12 +74,13 @@ function swarmTaskKey(container: { name: string; labels?: unknown }) {
   const labels = labelsObject(container.labels)
   const service = labelString(labels, ['com.docker.swarm.service.name'])
   if (!service) return ''
+  const serviceId = labelString(labels, ['com.docker.swarm.service.id'])
   const taskName = container.name.replace(/^\//, '')
   const match = taskName.match(/^(.+)\.(\d+)\.[^.]+$/)
   if (!match) return ''
   const [, taskService, slot] = match
   if (normalizeServiceName(taskService) !== normalizeServiceName(service)) return ''
-  return `swarm:${normalizeServiceName(service)}:${slot}`
+  return `swarm:${serviceId || normalizeServiceName(service)}:${slot}`
 }
 
 function visibleServiceContainers<T extends { name: string; state: string | null; labels?: unknown }>(containers: T[]) {
@@ -203,26 +198,6 @@ function levelKey(level: string) {
   return 'infoAlerts'
 }
 
-function computeServiceHealthScore(service: ServiceAggregate) {
-  const healthyInstances = service.hosts.filter((host) => host.statusBucket === 'healthy').length
-  const warningInstances = service.hosts.filter((host) => host.statusBucket === 'warning').length
-  const abnormalInstances = service.hosts.filter((host) => host.statusBucket === 'abnormal').length
-  const unknownInstances = service.hosts.filter((host) => host.statusBucket === 'unknown').length
-  const base = service.hosts.length ? (healthyInstances / service.hosts.length) * 100 : 100
-  const alertPenalty = service.criticalAlerts * 12 + service.severeAlerts * 8 + service.warningAlerts * 4 + service.infoAlerts * 1
-  const instancePenalty = warningInstances * 4 + abnormalInstances * 10 + unknownInstances * 3
-  const logPenalty = Math.min(service.errorLogsToday * 0.5, 15)
-  return clampScore(base - alertPenalty - instancePenalty - logPenalty)
-}
-
-function aggregateStatus(service: ServiceAggregate, healthScore: number) {
-  const hasAbnormal = service.hosts.some((host) => host.statusBucket === 'abnormal')
-  const hasWarning = service.hosts.some((host) => host.statusBucket === 'warning' || host.statusBucket === 'unknown')
-  if (hasAbnormal || service.criticalAlerts > 0 || service.severeAlerts > 0 || healthScore < 70) return '异常'
-  if (hasWarning || service.activeAlerts > 0 || service.errorLogsToday > 0 || healthScore < 90) return '警告'
-  return '健康'
-}
-
 function latestDate(values: Array<Date | undefined>) {
   const dates = values.filter((value): value is Date => Boolean(value))
   if (!dates.length) return undefined
@@ -265,7 +240,10 @@ async function getAggregatedResourceSamples(resourceWindowStart: Date) {
     INNER JOIN hosts host ON host.id = point.host_id
     WHERE point.sampled_at >= ${resourceWindowStart}
       AND host.status = '在线'
-      AND host.maintenance_enabled = false
+      AND NOT (
+        host.maintenance_enabled
+        AND (host.maintenance_until IS NULL OR host.maintenance_until > CURRENT_TIMESTAMP)
+      )
     GROUP BY 1
     ORDER BY 1
   `
@@ -275,10 +253,13 @@ async function loadDashboardData() {
   const startOfToday = new Date()
   startOfToday.setHours(0, 0, 0, 0)
   const startOfTrend = trendDates()[0]
-  const tradingSessionSettings = await getDashboardTradingSessionSettings()
+  const [tradingSessionSettings, serviceHealthSettings] = await Promise.all([
+    getDashboardTradingSessionSettings(),
+    getServiceHealthSettings(),
+  ])
   const resourceWindowStart = new Date(Date.now() - tradingSessionSettings.windowDays * 24 * 60 * 60 * 1000)
 
-  const hostSelect = { id: true, ip: true, hostname: true, status: true, os: true, group: true, maintenanceEnabled: true }
+  const hostSelect = { id: true, ip: true, hostname: true, status: true, os: true, group: true, maintenanceEnabled: true, maintenanceUntil: true }
   const [
     hosts, activeAlerts, todayAlerts, trendAlerts,
     hostServices, hostContainers, errorLogs, serviceAlerts, recentAlerts,
@@ -318,7 +299,7 @@ async function loadDashboardData() {
 
   const onlineHosts = hosts.filter((host) => host.status === '在线').length
   const hostOnlineRate = hosts.length ? (onlineHosts / hosts.length) * 100 : 100
-  const tradingResourcePoints = resourcePoints.filter((point) => isTradingTime(point.sampledAt, 'CN_INTERNAL', tradingSessionSettings))
+  const tradingResourcePoints = resourcePoints.filter((point) => isResourceStatisticsTime(point.sampledAt, tradingSessionSettings))
   const fallbackResources = averageResources(hosts.map((host) => ({ cpu: host.cpu, memory: host.memory, disk: host.disk })))
   const resourceAverages = tradingResourcePoints.length ? weightedAverageResources(tradingResourcePoints) : fallbackResources
   const avgCpu = resourceAverages.cpu
@@ -329,6 +310,9 @@ async function loadDashboardData() {
   const errorCountByService = Object.fromEntries(errorLogs.map((row) => [row.service, row._count._all]))
 
   const servicesByName = new Map<string, ServiceAggregate>()
+  for (const policy of serviceHealthSettings.policies) {
+    if (policy.enabled) ensureService(servicesByName, policy.service)
+  }
   for (const service of hostServices) {
     const aggregate = ensureService(servicesByName, service.name)
     if (!aggregate) continue
@@ -344,6 +328,7 @@ async function loadDashboardData() {
       kind: 'service',
       lastReportedAt: service.lastReportedAt,
       activeAlerts: 0,
+      inMaintenance: isHostMaintenanceActive(service.host),
     }
     aggregate.hosts.push(row)
   }
@@ -364,6 +349,7 @@ async function loadDashboardData() {
       kind: 'container',
       lastReportedAt: container.lastReportedAt,
       activeAlerts: 0,
+      inMaintenance: isHostMaintenanceActive(container.host),
     }
     aggregate.hosts.push(row)
   }
@@ -395,17 +381,29 @@ async function loadDashboardData() {
   }
 
   const uploadedServiceInstanceCount = hostServices.length
-  const uniqueServiceNameCount = new Set(hostServices.map((service) => normalizeServiceName(service.name)).filter(Boolean)).size
   const containerInstanceTotal = serviceContainers.length
 
-  const services = Array.from(servicesByName.values()).map((service) => {
-    const serviceHosts = service.hosts.filter((host) => host.kind === 'service')
-    const containerHosts = service.hosts.filter((host) => host.kind === 'container')
+  const services = Array.from(servicesByName.values()).flatMap((service) => {
+    const policy = resolveServiceHealthPolicy(serviceHealthSettings, service.name, service.hosts.length)
+    if (!policy.enabled || (serviceHealthSettings.scope === 'configured' && !policy.configured)) return []
+    const maintenanceInstances = service.hosts.filter((host) => host.inMaintenance).length
+    const activeHosts = service.hosts.filter((host) => !host.inMaintenance)
+    const evaluation = evaluateServiceHealth(activeHosts.map((host) => ({
+      statusBucket: host.statusBucket,
+      lastReportedAt: host.lastReportedAt,
+      hostOnline: host.hostStatus === '在线',
+    })), policy, { maintenanceInstances })
+    const evaluatedHosts = activeHosts.map((host) => ({
+      ...host,
+      statusBucket: serviceInstanceBucket({ statusBucket: host.statusBucket, lastReportedAt: host.lastReportedAt, hostOnline: host.hostStatus === '在线' }, policy.staleAfterMinutes),
+    }))
+    const serviceHosts = evaluatedHosts.filter((host) => host.kind === 'service')
+    const containerHosts = evaluatedHosts.filter((host) => host.kind === 'container')
     const countByBucket = (rows: ServiceHostRow[], bucket: ServiceStatusBucket) => rows.filter((host) => host.statusBucket === bucket).length
-    const healthyInstances = countByBucket(service.hosts, 'healthy')
-    const warningInstances = countByBucket(service.hosts, 'warning')
-    const abnormalInstances = countByBucket(service.hosts, 'abnormal')
-    const unknownInstances = countByBucket(service.hosts, 'unknown')
+    const healthyInstances = evaluation.healthyInstances
+    const warningInstances = evaluation.warningInstances
+    const abnormalInstances = evaluation.abnormalInstances
+    const unknownInstances = evaluation.unknownInstances
     const healthyServiceInstanceCount = countByBucket(serviceHosts, 'healthy')
     const warningServiceInstanceCount = countByBucket(serviceHosts, 'warning')
     const abnormalServiceInstanceCount = countByBucket(serviceHosts, 'abnormal')
@@ -414,18 +412,25 @@ async function loadDashboardData() {
     const warningContainerInstanceCount = countByBucket(containerHosts, 'warning')
     const abnormalContainerInstanceCount = countByBucket(containerHosts, 'abnormal')
     const unknownContainerInstanceCount = countByBucket(containerHosts, 'unknown')
-    const totalInstanceCount = service.hosts.length
+    const totalInstanceCount = evaluation.expectedInstances
     const affectedHostIds = new Set(service.affectedHostIds)
-    for (const host of service.hosts) if (host.statusBucket !== 'healthy' || host.activeAlerts > 0) affectedHostIds.add(host.hostId)
-    const healthScore = computeServiceHealthScore(service)
-    const status = aggregateStatus(service, healthScore)
+    for (const host of evaluatedHosts) if (host.statusBucket !== 'healthy' || host.activeAlerts > 0) affectedHostIds.add(host.hostId)
+    const healthScore = evaluation.healthScore
+    const status = evaluation.status
     const lastReportedAt = latestDate(service.hosts.map((host) => host.lastReportedAt))
-    return {
+    return [{
       key: service.key,
       name: service.name,
       status,
       healthScore,
-      instances: totalInstanceCount,
+      healthReason: evaluation.reason,
+      importance: policy.importance,
+      policyConfigured: policy.configured,
+      staleAfterMinutes: policy.staleAfterMinutes,
+      expectedInstances: evaluation.expectedInstances,
+      minHealthyInstances: evaluation.minHealthyInstances,
+      maintenanceInstances,
+      instances: evaluation.expectedInstances,
       totalInstanceCount,
       serviceInstanceCount: serviceHosts.length,
       healthyServiceInstanceCount,
@@ -461,11 +466,14 @@ async function loadDashboardData() {
         .sort((left, right) => (right.activeAlerts - left.activeAlerts) || left.hostname.localeCompare(right.hostname))
         .map((host) => ({
           ...host,
+          statusBucket: host.inMaintenance
+            ? 'unknown'
+            : serviceInstanceBucket({ statusBucket: host.statusBucket, lastReportedAt: host.lastReportedAt, hostOnline: host.hostStatus === '在线' }, policy.staleAfterMinutes),
           lastReportedAt: shanghaiTime(host.lastReportedAt),
         })),
-    }
+    }]
   }).sort((left, right) => {
-    const rank = { '异常': 0, '警告': 1, '健康': 2 }
+    const rank = { '异常': 0, '警告': 1, '未知': 2, '维护': 3, '健康': 4 }
     return rank[left.status] - rank[right.status]
       || right.activeAlerts - left.activeAlerts
       || right.abnormalInstances - left.abnormalInstances
@@ -475,17 +483,31 @@ async function loadDashboardData() {
 
   const aggregateNameCount = services.length
   const reportedInstanceCount = uploadedServiceInstanceCount + containerInstanceTotal
+  const uniqueServiceNameCount = services.length
   const serviceCount = uniqueServiceNameCount
   const instanceCount = uploadedServiceInstanceCount
   const healthyServiceCount = services.filter((service) => service.status === '健康').length
   const warningServiceCount = services.filter((service) => service.status === '警告').length
   const abnormalServiceCount = services.filter((service) => service.status === '异常').length
-  const serviceWeightTotal = services.reduce((sum, service) => sum + Math.max(1, Math.min(service.instances || 1, 10)), 0)
-  const serviceHealthScore = serviceWeightTotal
-    ? services.reduce((sum, service) => sum + service.healthScore * Math.max(1, Math.min(service.instances || 1, 10)), 0) / serviceWeightTotal
-    : 100
+  const unknownServiceCount = services.filter((service) => service.status === '未知').length
+  const maintenanceServiceCount = services.filter((service) => service.status === '维护').length
+  const scoredServices = services.filter((service): service is typeof service & { healthScore: number } => service.healthScore !== null)
+  const serviceWeightTotal = scoredServices.reduce((sum, service) => sum + serviceImportanceWeight(service.importance), 0)
+  const weightedServiceHealthScore = serviceWeightTotal
+    ? scoredServices.reduce((sum, service) => sum + service.healthScore * serviceImportanceWeight(service.importance), 0) / serviceWeightTotal
+    : null
+  const hasCoreFailure = services.some((service) => service.importance === '核心' && service.status === '异常')
+  const hasImportantFailure = services.some((service) => service.importance === '重要' && service.status === '异常')
+  const serviceHealthScore = weightedServiceHealthScore === null
+    ? null
+    : hasCoreFailure
+      ? Math.min(weightedServiceHealthScore, 40)
+      : hasImportantFailure
+        ? Math.min(weightedServiceHealthScore, 69)
+        : weightedServiceHealthScore
   const serviceHealth = {
-    score: clampScore(serviceHealthScore),
+    score: serviceHealthScore === null ? null : clampScore(serviceHealthScore),
+    scope: serviceHealthSettings.scope,
     serviceCount,
     instanceCount,
     uniqueServiceNameCount,
@@ -496,11 +518,15 @@ async function loadDashboardData() {
     healthyServiceCount,
     warningServiceCount,
     abnormalServiceCount,
+    unknownServiceCount,
+    maintenanceServiceCount,
+    evaluatedServiceCount: scoredServices.length,
     activeServiceAlertCount: services.reduce((sum, service) => sum + service.activeAlerts, 0),
     logAlertCount: services.reduce((sum, service) => sum + service.logAlerts, 0),
     statusAlertCount: services.reduce((sum, service) => sum + service.statusAlerts, 0),
   }
-  const healthValue = clampScore(hostOnlineRate * 0.25 + serviceHealth.score * 0.35 + resourceScore * 0.2 + alertScore * 0.2)
+  const healthWeight = serviceHealth.score === null ? 0.65 : 1
+  const healthValue = clampScore((hostOnlineRate * 0.25 + (serviceHealth.score ?? 0) * 0.35 + resourceScore * 0.2 + alertScore * 0.2) / healthWeight)
 
   const trendCounts = new Map(trendDates().map((date) => [dateKey(date), 0]))
   for (const alert of trendAlerts) {
@@ -517,7 +543,7 @@ async function loadDashboardData() {
     metrics: [
       { key: 'health', title: '系统健康度', value: percent(healthValue), trend: `主机25% / 服务可用性35% / 资源20%（交易时段）/ 告警20%`, trendType: scoreTrendType(healthValue), color: healthValue >= 90 ? '#52c41a' : healthValue >= 70 ? '#faad14' : '#ff4d4f' },
       { key: 'alerts', title: '今日告警', value: todayAlerts, trend: `未解决 ${activeAlerts} 条`, trendType: activeAlerts ? 'danger' : 'down', color: '#ff4d4f' },
-      { key: 'services', title: '服务可用性', value: percent(serviceHealth.score), trend: `服务名 ${uniqueServiceNameCount} / 服务实例 ${uploadedServiceInstanceCount} / 容器 ${containerInstanceTotal}`, trendType: scoreTrendType(serviceHealth.score), color: serviceHealth.score >= 90 ? '#52c41a' : serviceHealth.score >= 70 ? '#faad14' : '#ff4d4f' },
+      { key: 'services', title: '服务可用性', value: serviceHealth.score === null ? '未评分' : percent(serviceHealth.score), trend: `已评估 ${scoredServices.length} / 未知 ${unknownServiceCount} / 维护 ${maintenanceServiceCount}`, trendType: serviceHealth.score === null ? 'warning' : scoreTrendType(serviceHealth.score), color: serviceHealth.score === null ? '#8c8c8c' : serviceHealth.score >= 90 ? '#52c41a' : serviceHealth.score >= 70 ? '#faad14' : '#ff4d4f' },
       { key: 'availability', title: '可用性', value: percent(hostOnlineRate, 2), trend: `${onlineHosts}/${hosts.length || 0} 主机在线`, trendType: hostOnlineRate >= 90 ? 'up' : 'danger', color: '#1677ff' },
       { key: 'batchJobs', title: '批处理任务', value: batchJobs.length, trend: `${batchSuccess} 成功 / ${batchFailed} 失败`, trendType: batchFailed ? 'danger' : 'up', color: '#722ed1' },
     ],
@@ -532,7 +558,7 @@ async function loadDashboardData() {
       sampleCount: aggregateSampleCount(tradingResourcePoints),
       totalSampleCount: aggregateSampleCount(resourcePoints),
       fallback: tradingResourcePoints.length === 0,
-      label: `近 ${tradingSessionSettings.windowDays} 天交易时段平均，已排除开盘前/收盘后/周末`,
+      label: `近 ${tradingSessionSettings.windowDays} 天内盘及外盘时段平均，已排除非交易时段`,
     },
     services,
     serviceHealth,
@@ -601,4 +627,8 @@ export async function getDashboardData(): Promise<DashboardData> {
   } finally {
     dashboardLoad = undefined
   }
+}
+
+export function invalidateDashboardCache() {
+  dashboardCache = undefined
 }

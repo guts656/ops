@@ -8,6 +8,23 @@ const manualId = `weekly-maintenance-manual-${suffix}`
 const linuxId = `weekly-maintenance-linux-${suffix}`
 const hostIds = [scheduledId, manualId, linuxId]
 const hostnames = hostIds.map((id) => `${id}-hostname`)
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
+
+function nextSundayWindow(reference = new Date()) {
+  const shanghai = new Date(reference.getTime() + SHANGHAI_OFFSET_MS)
+  const daysUntilSunday = (7 - shanghai.getUTCDay()) || 7
+  const sunday = new Date(Date.UTC(shanghai.getUTCFullYear(), shanghai.getUTCMonth(), shanghai.getUTCDate() + daysUntilSunday))
+  const atShanghaiHour = (hour, minute = 0) => new Date(Date.UTC(sunday.getUTCFullYear(), sunday.getUTCMonth(), sunday.getUTCDate(), hour - 8, minute))
+  return {
+    saturdayDuring: new Date(atShanghaiHour(7, 30).getTime() - 24 * 60 * 60 * 1000),
+    sundayDuring: atShanghaiHour(7, 30),
+    sundayUntil: atShanghaiHour(8),
+    manualStartedAt: atShanghaiHour(6),
+    manualUntil: atShanghaiHour(9),
+  }
+}
+
+const window = nextSundayWindow()
 
 function hostData(id, ip, os = 'Windows') {
   return {
@@ -45,33 +62,35 @@ try {
       ...hostData(manualId, '10.248.71.2'),
       maintenanceEnabled: true,
       maintenanceReason: '人工变更',
-      maintenanceUntil: new Date('2026-08-08T01:00:00.000Z'),
-      maintenanceStartedAt: new Date('2026-08-07T22:00:00.000Z'),
+      maintenanceUntil: window.manualUntil,
+      maintenanceStartedAt: window.manualStartedAt,
       maintenanceOperator: 'manual-user',
     },
     hostData(linuxId, '10.248.71.3', 'Linux'),
   ] })
 
-  const during = new Date('2026-08-07T23:30:00.000Z') // Saturday 07:30 Asia/Shanghai
-  const first = await evaluateWindowsWeeklyMaintenance(during, { hostIds })
-  assert.deepEqual(first, { activeWindow: true, entered: 1, exited: 0, skipped: 1, until: '2026-08-08T00:00:00.000Z' })
+  const saturday = await evaluateWindowsWeeklyMaintenance(window.saturdayDuring, { hostIds })
+  assert.deepEqual(saturday, { activeWindow: false, entered: 0, exited: 0, skipped: 0 })
+
+  const first = await evaluateWindowsWeeklyMaintenance(window.sundayDuring, { hostIds })
+  assert.deepEqual(first, { activeWindow: true, entered: 1, exited: 0, skipped: 1, until: window.sundayUntil.toISOString() })
 
   const scheduled = await prisma.host.findUniqueOrThrow({ where: { id: scheduledId } })
   assert.equal(scheduled.maintenanceEnabled, true)
   assert.equal(scheduled.maintenanceOperator, '系统定时维护')
-  assert.equal(scheduled.maintenanceUntil?.toISOString(), '2026-08-08T00:00:00.000Z')
-  assert.match(scheduled.maintenanceReason || '', /每周六 Windows 计划重启维护/)
+  assert.equal(scheduled.maintenanceUntil?.toISOString(), window.sundayUntil.toISOString())
+  assert.match(scheduled.maintenanceReason || '', /每周日 Windows 计划重启维护/)
 
   const manual = await prisma.host.findUniqueOrThrow({ where: { id: manualId } })
   assert.equal(manual.maintenanceOperator, 'manual-user', 'scheduler must not overwrite active manual maintenance')
-  assert.equal(manual.maintenanceUntil?.toISOString(), '2026-08-08T01:00:00.000Z')
+  assert.equal(manual.maintenanceUntil?.toISOString(), window.manualUntil.toISOString())
   assert.equal((await prisma.host.findUniqueOrThrow({ where: { id: linuxId } })).maintenanceEnabled, false, 'Linux hosts must be excluded')
 
-  const repeated = await evaluateWindowsWeeklyMaintenance(during, { hostIds })
+  const repeated = await evaluateWindowsWeeklyMaintenance(window.sundayDuring, { hostIds })
   assert.equal(repeated.entered, 0, 'repeated ticks must be idempotent')
   assert.equal(repeated.skipped, 2)
 
-  const after = await evaluateWindowsWeeklyMaintenance(new Date('2026-08-08T00:00:00.000Z'), { hostIds })
+  const after = await evaluateWindowsWeeklyMaintenance(window.sundayUntil, { hostIds })
   assert.deepEqual(after, { activeWindow: false, entered: 0, exited: 1, skipped: 0 })
   assert.equal((await prisma.host.findUniqueOrThrow({ where: { id: scheduledId } })).maintenanceEnabled, false)
   assert.equal((await prisma.host.findUniqueOrThrow({ where: { id: manualId } })).maintenanceEnabled, true, 'scheduler must not exit manual maintenance')

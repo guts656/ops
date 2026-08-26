@@ -121,3 +121,7 @@ export function isTradingTime(date: Date, marketType: string | null | undefined,
   const minute = minuteOfDay(current.time)
   return market.sessions.some((range) => inSession(minute, current.weekday, market.weekdays, range))
 }
+
+export function isResourceStatisticsTime(date: Date, settings: DashboardTradingSessionSettings) {
+  return isTradingTime(date, 'CN_INTERNAL', settings) || isTradingTime(date, 'GLOBAL_EXTERNAL', settings)
+}

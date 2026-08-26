@@ -1,12 +1,13 @@
 import { prisma } from '../db/prisma'
 import { setHostMaintenance } from '../data/hosts'
+import { registerPlatformTask, trackPlatformTaskRun } from './platformRuntime.ts'
 
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
-const SATURDAY = 6
+const SUNDAY = 0
 const WINDOW_START_HOUR = 7
 const WINDOW_END_HOUR = 8
 const SCHEDULE_OPERATOR = '系统定时维护'
-const SCHEDULE_REASON = '每周六 Windows 计划重启维护（07:00-08:00）'
+const SCHEDULE_REASON = '每周日 Windows 计划重启维护（07:00-08:00）'
 const DEFAULT_INTERVAL_MS = 60_000
 
 let schedulerTimer: NodeJS.Timeout | undefined
@@ -29,7 +30,7 @@ function shanghaiParts(now: Date) {
 
 function scheduledWindow(now: Date) {
   const parts = shanghaiParts(now)
-  if (parts.weekday !== SATURDAY || parts.hour < WINDOW_START_HOUR || parts.hour >= WINDOW_END_HOUR) return undefined
+  if (parts.weekday !== SUNDAY || parts.hour < WINDOW_START_HOUR || parts.hour >= WINDOW_END_HOUR) return undefined
   return {
     until: new Date(Date.UTC(parts.year, parts.month, parts.day, WINDOW_END_HOUR - 8)),
   }
@@ -76,13 +77,15 @@ export async function evaluateWindowsWeeklyMaintenance(now = new Date(), options
 }
 
 export function startWindowsWeeklyMaintenanceScheduler() {
-  if (!enabled() || schedulerTimer) return schedulerTimer
+  const taskEnabled = enabled()
   const intervalMs = Math.max(10_000, Number(process.env.WINDOWS_WEEKLY_MAINTENANCE_INTERVAL_MS || DEFAULT_INTERVAL_MS))
+  registerPlatformTask({ key: 'windows-maintenance', name: 'Windows 周末维护', category: 'maintenance', intervalMs, enabled: taskEnabled })
+  if (!taskEnabled || schedulerTimer) return schedulerTimer
   const tick = async () => {
     if (running) return
     running = true
     try {
-      const result = await evaluateWindowsWeeklyMaintenance()
+      const result = await trackPlatformTaskRun('windows-maintenance', evaluateWindowsWeeklyMaintenance)
       if (result.entered || result.exited) console.log('Windows weekly maintenance:', result)
     } catch (error) {
       console.error('Windows weekly maintenance scheduler failed:', error)

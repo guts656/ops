@@ -97,6 +97,8 @@ function StatusTag({ status }) {
 function serviceStatusColor(status) {
   if (status === '健康') return 'success'
   if (status === '警告') return 'warning'
+  if (status === '未知') return 'default'
+  if (status === '维护') return 'blue'
   return 'error'
 }
 
@@ -106,7 +108,9 @@ function serviceProgressStatus(score = 0) {
   return 'exception'
 }
 
-function instanceStatusTag(status, bucket) {
+function instanceStatusTag(status, bucket, inMaintenance) {
+  if (inMaintenance) return <Tag color="blue">维护</Tag>
+  if (bucket === 'unknown') return <Tag>上报过期</Tag>
   const color = bucket === 'healthy' ? 'success' : bucket === 'warning' ? 'warning' : bucket === 'abnormal' ? 'error' : 'default'
   return <Tag color={color}>{status || 'unknown'}</Tag>
 }
@@ -194,6 +198,8 @@ export default function Dashboard() {
       const fields = [
         service.name,
         service.status,
+        service.healthReason,
+        service.importance,
         ...(service.hosts || []).flatMap((host) => [host.hostname, host.ip, host.status, host.kind, host.source]),
       ]
       return fields.some((field) => String(field || '').toLowerCase().includes(serviceKeywordText))
@@ -201,10 +207,10 @@ export default function Dashboard() {
   }, [data, serviceKeywordText])
 
   const serviceSummaryItems = [
-    { label: '服务名', value: serviceHealth.uniqueServiceNameCount ?? 0, color: 'blue' },
-    { label: '上传服务实例', value: serviceHealth.uploadedServiceInstanceCount ?? 0, color: 'green' },
-    { label: '容器实例', value: serviceHealth.containerInstanceCount ?? 0, color: 'purple' },
-    { label: '聚合项', value: serviceHealth.aggregateNameCount ?? 0, color: 'gold' },
+    { label: '健康', value: serviceHealth.healthyServiceCount ?? 0, color: 'green' },
+    { label: '警告', value: serviceHealth.warningServiceCount ?? 0, color: 'gold' },
+    { label: '异常', value: serviceHealth.abnormalServiceCount ?? 0, color: 'red' },
+    { label: '未知/维护', value: (serviceHealth.unknownServiceCount ?? 0) + (serviceHealth.maintenanceServiceCount ?? 0), color: 'default' },
   ]
 
   const renderInstanceAvailability = (record) => {
@@ -212,7 +218,7 @@ export default function Dashboard() {
     const containerTotal = record.containerInstanceCount ?? 0
     return (
       <Space direction="vertical" size={0}>
-        <Typography.Text strong>{record.healthyInstances ?? 0}/{record.instances ?? 0}</Typography.Text>
+        <Typography.Text strong>{record.healthyInstances ?? 0}/{record.expectedInstances ?? record.instances ?? 0}</Typography.Text>
         <Typography.Text type={serviceTotal ? undefined : 'secondary'} style={{ fontSize: 12 }}>
           服务 {record.healthyServiceInstanceCount ?? 0}/{serviceTotal}
         </Typography.Text>
@@ -236,10 +242,23 @@ export default function Dashboard() {
       title: '健康度',
       dataIndex: 'healthScore',
       width: 150,
-      render: (score = 0) => (
+      render: (score) => score === null || score === undefined ? <Typography.Text type="secondary">不计分</Typography.Text> : (
         <Space direction="vertical" size={0} style={{ width: 120 }}>
           <Progress percent={Math.round(score)} size="small" status={serviceProgressStatus(score)} />
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>{score}%</Typography.Text>
+        </Space>
+      ),
+    },
+    {
+      title: '健康标准',
+      width: 240,
+      render: (_, r) => (
+        <Space direction="vertical" size={2}>
+          <Space size={4} wrap>
+            <Tag color={r.importance === '核心' ? 'red' : r.importance === '重要' ? 'gold' : 'default'}>{r.importance}</Tag>
+            <Typography.Text type="secondary">期望 {r.expectedInstances} / 最低 {r.minHealthyInstances}</Typography.Text>
+          </Space>
+          <Typography.Text>{r.healthReason}</Typography.Text>
         </Space>
       ),
     },
@@ -289,7 +308,7 @@ export default function Dashboard() {
       ),
     },
     { title: 'IP', dataIndex: 'ip', width: 150 },
-    { title: '实例状态', width: 120, render: (_, h) => instanceStatusTag(h.status, h.statusBucket) },
+    { title: '实例状态', width: 120, render: (_, h) => instanceStatusTag(h.status, h.statusBucket, h.inMaintenance) },
     { title: '类型', dataIndex: 'kind', width: 90, render: (kind) => kind === 'container' ? '容器' : '服务' },
     { title: '端口', dataIndex: 'port', width: 80, render: (port) => port || '-' },
     { title: '来源', dataIndex: 'source', width: 120, ellipsis: true },
@@ -613,7 +632,7 @@ export default function Dashboard() {
                   rowKey="key"
                   pagination={{ pageSize: 6, showSizeChanger: false }}
                   size="small"
-                  scroll={{ x: 1120 }}
+                  scroll={{ x: 1480 }}
                   expandable={{
                     expandedRowRender: (record) => (
                       <Table

@@ -1,7 +1,8 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { PERMISSIONS } from '../config/permissions.ts'
-import { getDashboardTradingSessionSettings, getOutboundNotificationSettings, saveDashboardTradingSessionSettings, saveOutboundNotificationSettings } from '../data/settings.ts'
+import { getDashboardTradingSessionSettings, getOutboundNotificationSettings, getServiceHealthSettings, saveDashboardTradingSessionSettings, saveOutboundNotificationSettings, saveServiceHealthSettings } from '../data/settings.ts'
+import { invalidateDashboardCache } from '../data/dashboard.ts'
 import { authenticate } from '../middleware/authenticate.ts'
 import { requirePermission } from '../middleware/requirePermission.ts'
 import { sendNotificationTest } from '../services/outboundNotificationService.ts'
@@ -43,6 +44,25 @@ const dashboardTradingSessionSettingsSchema = z.object({
   markets: z.array(tradingMarketSchema).min(1).max(3),
 })
 
+const serviceHealthPolicySchema = z.object({
+  service: z.string().trim().min(1).max(200),
+  enabled: z.boolean(),
+  importance: z.enum(['核心', '重要', '普通']),
+  expectedInstances: z.coerce.number().int().min(1).max(1000),
+  minHealthyInstances: z.coerce.number().int().min(1).max(1000),
+  staleAfterMinutes: z.coerce.number().int().min(1).max(120),
+}).superRefine((value, context) => {
+  if (value.minHealthyInstances > value.expectedInstances) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['minHealthyInstances'], message: '最小健康实例不能大于期望实例' })
+  }
+})
+
+const serviceHealthSettingsSchema = z.object({
+  scope: z.enum(['auto', 'configured']),
+  defaultStaleAfterMinutes: z.coerce.number().int().min(1).max(120),
+  policies: z.array(serviceHealthPolicySchema).max(500),
+})
+
 const testSchema = z.object({
   channel: outboundChannelSchema,
   webhookUrl: z.string().trim().url().optional().or(z.literal('')),
@@ -81,7 +101,28 @@ router.get('/dashboard-trading-sessions', requirePermission(PERMISSIONS.SETTINGS
 router.put('/dashboard-trading-sessions', requirePermission(PERMISSIONS.SETTINGS_MANAGE), async (req, res, next) => {
   try {
     const values = dashboardTradingSessionSettingsSchema.parse(req.body)
-    res.json({ data: await saveDashboardTradingSessionSettings(values) })
+    const settings = await saveDashboardTradingSessionSettings(values)
+    invalidateDashboardCache()
+    res.json({ data: settings })
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.get('/service-health', requirePermission(PERMISSIONS.SETTINGS_VIEW), async (_req, res, next) => {
+  try {
+    res.json({ data: await getServiceHealthSettings() })
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.put('/service-health', requirePermission(PERMISSIONS.SETTINGS_MANAGE), async (req, res, next) => {
+  try {
+    const values = serviceHealthSettingsSchema.parse(req.body)
+    const settings = await saveServiceHealthSettings(values)
+    invalidateDashboardCache()
+    res.json({ data: settings })
   } catch (error) {
     next(error)
   }
