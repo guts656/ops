@@ -45,6 +45,23 @@ export async function createNotification(input: NotificationInput) {
     },
   })
   const item = toNotification(notification)
+  try {
+    await prisma.notificationDelivery.create({
+      data: {
+        eventType: input.type,
+        entityType: input.entityType,
+        entityId: input.entityId,
+        channel: '站内告警',
+        destination: 'global',
+        status: 'success',
+        attempt: 1,
+        finalAttempt: true,
+        contentPreview: input.content.replace(/\s+/g, ' ').trim().slice(0, 500),
+      },
+    })
+  } catch (error) {
+    console.error('In-app notification delivery audit failed:', error)
+  }
   emitNotificationEvent(item)
   return item
 }

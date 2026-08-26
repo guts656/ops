@@ -86,7 +86,7 @@ async function sendGlobalAlertNotification(alert: AlertItem) {
     `服务/对象：${alert.service}`,
     `时间：${alert.time}`,
   ].join('\n')
-  return sendMonitorNotifications({ content })
+  return sendMonitorNotifications({ content, context: { eventType: 'alert', entityType: 'alert', entityId: alert.id } })
 }
 
 export function toAlertItem(alert: any): AlertItem {

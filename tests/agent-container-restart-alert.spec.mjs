@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict'
-import { containerRestartAlertLevel, detectContainerRestartEvents } from '../server/data/hostContainers.ts'
+import { containerRestartAlertLevel, detectContainerRestartEvents, detectCrossHostSwarmReplacements, shouldSyncContainerStateAlert } from '../server/data/hostContainers.ts'
 
 const serviceName = 'ss2-bo'
-const swarmLabels = (slot, taskId) => ({
+const swarmLabels = (slot, taskId, serviceId = 'service-a') => ({
+  'com.docker.swarm.service.id': serviceId,
   'com.docker.swarm.service.name': serviceName,
   'com.docker.swarm.task.name': `${serviceName}.${slot}.${taskId}`,
 })
 
-function existing({ id, slot = 1, taskId = 'old', state = 'running', restartCount = 0 }) {
+function existing({ id, slot = 1, taskId = 'old', state = 'running', restartCount = 0, serviceId = 'service-a' }) {
   return {
     containerId: id,
     name: `${serviceName}.${slot}.${taskId}`,
-    labels: swarmLabels(slot, taskId),
+    labels: swarmLabels(slot, taskId, serviceId),
     logicalKey: `swarm:${serviceName}`,
     state,
     restartCount,
@@ -19,12 +20,12 @@ function existing({ id, slot = 1, taskId = 'old', state = 'running', restartCoun
   }
 }
 
-function incoming({ id, slot = 1, taskId, state = 'running', status = 'Up 1 second', restartCount = 0 }) {
+function incoming({ id, slot = 1, taskId, state = 'running', status = 'Up 1 second', restartCount = 0, serviceId = 'service-a' }) {
   return {
     containerId: id,
     name: `${serviceName}.${slot}.${taskId}`,
     image: 'reg.server:5000/ss2-bo:3.1.0',
-    labels: swarmLabels(slot, taskId),
+    labels: swarmLabels(slot, taskId, serviceId),
     state,
     status,
     restartCount,
@@ -63,5 +64,26 @@ assert.deepEqual(scaleOut.replacementPairs, [], 'adding a new replica must not b
 
 const firstSnapshot = detectContainerRestartEvents([], [incoming({ id: 'first', taskId: 'first', restartCount: 3 })])
 assert.deepEqual(firstSnapshot, { replacementPairs: [], restartCountPairs: [] }, 'initial discovery must not report historical restarts')
+
+assert.equal(shouldSyncContainerStateAlert('exited', 'exited'), false, 'an unchanged abnormal state must not trigger another alert')
+assert.equal(shouldSyncContainerStateAlert('running', 'exited'), true, 'a real state transition should trigger synchronization')
+
+const crossHostReplacement = detectCrossHostSwarmReplacements([
+  { ...existing({ id: 'old-cross-host', state: 'exited' }), hostId: 'host-a' },
+  { ...existing({ id: 'new-cross-host', state: 'running' }), hostId: 'host-b' },
+])
+assert.deepEqual(crossHostReplacement, [{ previousContainerId: 'old-cross-host', currentContainerId: 'new-cross-host' }], 'a healthy Swarm task on another host should replace the old task in the same slot')
+
+const differentSlot = detectCrossHostSwarmReplacements([
+  { ...existing({ id: 'old-slot-1', state: 'exited', slot: 1 }), hostId: 'host-a' },
+  { ...existing({ id: 'new-slot-2', state: 'running', slot: 2 }), hostId: 'host-b' },
+])
+assert.deepEqual(differentSlot, [], 'different Swarm replica slots must not replace each other')
+
+const differentCluster = detectCrossHostSwarmReplacements([
+  { ...existing({ id: 'old-cluster-a', state: 'exited', serviceId: 'service-a' }), hostId: 'host-a' },
+  { ...existing({ id: 'new-cluster-b', state: 'running', serviceId: 'service-b' }), hostId: 'host-b' },
+])
+assert.deepEqual(differentCluster, [], 'same-name services from different Swarm clusters must not replace each other')
 
 console.log('agent-container-restart-alert-ok')

@@ -7,6 +7,7 @@ import type { LogMonitorAlertRecord, LogMonitorMatchEvidence, LogMonitorNotifica
 import { getHostLogCollectionPaths } from './logCollectionRules'
 import { startOfShanghaiTodayUtc } from './logs'
 import { shanghaiTime } from '../utils/time'
+import { resolveLogMonitorAlertService } from '../utils/logMonitorService'
 import { isLogMonitorScheduleActive } from '../services/logMonitorSchedule'
 
 type LogMonitorRuleRow = NonNullable<Awaited<ReturnType<typeof prisma.logMonitorRule.findFirst>>>
@@ -347,7 +348,7 @@ async function createNoDataAlertForRule(rule: LogMonitorRule, hostFilter: RuleHo
 }
 
 async function createAlertForRule(rule: LogMonitorRule, matchedCount: number, matchedKeywords: string[], sampleLogIds: string[], windowStart: Date, windowEnd: Date, matchedHostIds: string[] = []) {
-  const service = rule.service || targetText(rule) || rule.source || '日志监控'
+  const service = resolveLogMonitorAlertService(rule, targetText(rule) || rule.source || '日志监控') || '日志监控'
   const sourceHostId = matchedHostIds.length === 1 ? matchedHostIds[0] : undefined
   const samples = sampleLogIds.length ? await prisma.appLog.findMany({ where: { id: { in: sampleLogIds } }, orderBy: { timestamp: 'desc' } }) : []
   const sampleHostIds = Array.from(new Set(samples.map((log) => log.hostId).filter(Boolean) as string[]))
@@ -381,6 +382,7 @@ async function createAlertForRule(rule: LogMonitorRule, matchedCount: number, ma
     metadata: {
       ruleId: rule.id,
       ruleName: rule.name,
+      healthService: resolveLogMonitorAlertService(rule),
       hostId: sourceHostId ?? rule.hostId,
       sourceHostId,
       hostScope: rule.hostScope,
@@ -419,7 +421,7 @@ async function createLocalMonitorAlertForRule(rule: LogMonitorRule, host: { id: 
   const matchedKeywords = Array.from(new Set((result.matchedKeywords ?? []).filter(Boolean))).slice(0, 20)
   const matchedSources = Array.from(new Set([...(result.matchedSources ?? []), ...(result.matchedFiles ?? [])].filter(Boolean))).slice(0, 10)
   const matchEvidence = matchEvidenceValue((result.matches ?? []).map((match) => ({ ...match, hostId: host.id, sampledAt: windowEnd.toISOString() })))
-  const service = rule.service || host.hostname || host.ip || targetText(rule)
+  const service = resolveLogMonitorAlertService(rule, host.hostname || host.ip || targetText(rule)) || '日志监控'
   const sourceSummary = matchedSources.length ? matchedSources.join(', ') : rule.source || 'local files'
   const keywordSummary = matchedKeywords.length ? matchedKeywords.join(', ') : (rule.keywords.length ? rule.keywords.join(', ') : rule.level || 'matched condition')
   const content = [
@@ -450,6 +452,7 @@ async function createLocalMonitorAlertForRule(rule: LogMonitorRule, host: { id: 
     metadata: {
       ruleId: rule.id,
       ruleName: rule.name,
+      healthService: resolveLogMonitorAlertService(rule),
       hostId: host.id,
       sourceHostId: host.id,
       hostIp: host.ip,

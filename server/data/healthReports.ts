@@ -535,6 +535,7 @@ export async function runDueWeeklyHealthReport(now = new Date()) {
   })
   await sendMonitorNotifications({
     content: `【每周系统健康报告】${report.title}\n健康度：${report.healthScore} 分（${levelLabel(report.healthLevel)}）\n摘要：${report.summary}\n优化建议：${report.suggestions.slice(0, 3).map((item) => item.title).join('；') || '暂无'}`,
+    context: { eventType: 'health_report', entityType: 'healthReport', entityId: report.id },
   })
   return report
 }

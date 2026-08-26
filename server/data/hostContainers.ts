@@ -95,10 +95,11 @@ function containerReplacementKey(container: { name: string; labels?: unknown; lo
   const labels = labelsOf(container.labels)
   const serviceName = labelString(labels, ['com.docker.swarm.service.name'])
   if (!serviceName) return container.logicalKey || `name:${normalizeContainerName(container.name)}`
+  const serviceId = labelString(labels, ['com.docker.swarm.service.id'])
   const taskName = labelString(labels, ['com.docker.swarm.task.name']) || container.name
   const suffix = taskName.startsWith(`${serviceName}.`) ? taskName.slice(serviceName.length + 1) : ''
   const slot = suffix.split('.')[0]
-  return `${container.logicalKey || `swarm:${serviceName}`}:slot:${/^\d+$/.test(slot) ? slot : 'unknown'}`
+  return `${serviceId ? `swarm-id:${serviceId}` : container.logicalKey || `swarm:${serviceName}`}:slot:${/^\d+$/.test(slot) ? slot : 'unknown'}`
 }
 
 function normalizedState(state: string | null | undefined) {
@@ -111,6 +112,30 @@ function isActiveState(state: string) {
 
 type ExistingContainerSnapshot = Pick<HostContainerRow, 'containerId' | 'name' | 'labels' | 'logicalKey' | 'state' | 'restartCount' | 'isCurrent'>
 type ContainerRestartPair = { previousContainerId: string; currentContainerId: string }
+type CrossHostContainerSnapshot = ExistingContainerSnapshot & { hostId: string }
+
+export function shouldSyncContainerStateAlert(previousState: string | null | undefined, currentState: string | null | undefined) {
+  const previous = normalizedState(previousState)
+  const current = normalizedState(currentState)
+  return Boolean(current) && (!previous || previous !== current)
+}
+
+export function detectCrossHostSwarmReplacements(containers: CrossHostContainerSnapshot[]) {
+  const activeByKey = new Map<string, CrossHostContainerSnapshot>()
+  for (const container of containers) {
+    if (!container.isCurrent || !isActiveState(container.state) || !container.logicalKey?.startsWith('swarm:')) continue
+    const key = containerReplacementKey(container)
+    if (!activeByKey.has(key)) activeByKey.set(key, container)
+  }
+
+  return containers.flatMap((previous) => {
+    if (!previous.isCurrent || isActiveState(previous.state) || !previous.logicalKey?.startsWith('swarm:')) return []
+    const current = activeByKey.get(containerReplacementKey(previous))
+    return current && current.containerId !== previous.containerId
+      ? [{ previousContainerId: previous.containerId, currentContainerId: current.containerId }]
+      : []
+  })
+}
 
 export function detectContainerRestartEvents(existing: ExistingContainerSnapshot[], containers: AgentContainerInput[]) {
   const previousById = new Map(existing.map((container) => [container.containerId, container]))
@@ -173,38 +198,49 @@ export function containerRestartAlertLevel(status: string | null | undefined) {
   return exitCode !== undefined && exitCode !== 0 ? '严重' as const : '警告' as const
 }
 
-async function createContainerRestartAlert(host: HostSummary, current: HostContainerRow, previous: HostContainerRow, reason: 'task_replaced' | 'restart_count_increased') {
+async function createContainerRestartAlert(host: HostSummary, current: HostContainerRow, previous: HostContainerRow, reason: 'task_replaced' | 'task_migrated' | 'restart_count_increased', previousHost: HostSummary = host) {
   const serviceName = containerServiceName(current)
   const exitCode = exitCodeFromStatus(previous.status)
   const restartDelta = Math.max(1, current.restartCount - previous.restartCount)
-  const reasonText = reason === 'task_replaced'
-    ? `旧任务 ${previous.name}（${previous.containerId.slice(0, 12)}）退出后，由新任务 ${current.name}（${current.containerId.slice(0, 12)}）接管`
-    : `容器重启次数从 ${previous.restartCount} 增加到 ${current.restartCount}（本次增加 ${restartDelta}）`
+  const migrated = reason === 'task_migrated'
+  const reasonText = reason === 'restart_count_increased'
+    ? `容器重启次数从 ${previous.restartCount} 增加到 ${current.restartCount}（本次增加 ${restartDelta}）`
+    : migrated
+      ? `旧任务 ${previous.name}（${previous.containerId.slice(0, 12)}）从 ${previousHost.ip} · ${previousHost.hostname} 退出后，由 ${host.ip} · ${host.hostname} 上的新任务 ${current.name}（${current.containerId.slice(0, 12)}）接管`
+      : `旧任务 ${previous.name}（${previous.containerId.slice(0, 12)}）退出后，由新任务 ${current.name}（${current.containerId.slice(0, 12)}）接管`
+  const fingerprint = containerRestartFingerprint(host.id, current)
+  if (await prisma.alert.findFirst({ where: { fingerprint }, select: { id: true } })) return
   await ingestAlert({
     source: 'Agent容器监控',
     level: containerRestartAlertLevel(previous.status),
     service: `container:${serviceName}`,
-    title: `容器发生重启：${serviceName}`,
-    content: `主机 ${host.ip} · ${host.hostname} 上的容器服务 ${serviceName} 发生重启。${reasonText}。旧状态：${previous.state} / ${previous.status}；当前状态：${current.state} / ${current.status}；镜像：${current.image}。`,
+    title: `${migrated ? 'Swarm任务跨节点迁移' : '容器发生重启'}：${serviceName}`,
+    content: `${migrated ? 'Swarm 容器服务' : `主机 ${host.ip} · ${host.hostname} 上的容器服务`} ${serviceName} ${migrated ? '发生跨节点迁移' : '发生重启'}。${reasonText}。旧状态：${previous.state} / ${previous.status}；当前状态：${current.state} / ${current.status}；镜像：${current.image}。`,
     owner: host.owner || 'Agent容器监控',
     relatedType: 'host_container',
     relatedId: current.id,
-    fingerprint: containerRestartFingerprint(host.id, current),
+    fingerprint,
     metadata: {
       hostId: host.id,
       hostIp: host.ip,
       hostname: host.hostname,
-      eventType: reason === 'task_replaced' ? 'container_task_replaced' : 'container_restart_count_increased',
+      eventType: reason === 'task_migrated' ? 'container_task_migrated' : reason === 'task_replaced' ? 'container_task_replaced' : 'container_restart_count_increased',
       logicalKey: current.logicalKey,
       serviceName,
       image: current.image,
       previousContainerId: previous.containerId,
       previousContainerName: previous.name,
+      previousHostId: previousHost.id,
+      previousHostIp: previousHost.ip,
+      previousHostname: previousHost.hostname,
       previousState: previous.state,
       previousStatus: previous.status,
       previousRestartCount: previous.restartCount,
       currentContainerId: current.containerId,
       currentContainerName: current.name,
+      currentHostId: host.id,
+      currentHostIp: host.ip,
+      currentHostname: host.hostname,
       currentState: current.state,
       currentStatus: current.status,
       currentRestartCount: current.restartCount,
@@ -262,9 +298,42 @@ async function syncContainerAlert(host: HostSummary, container: HostContainerRow
   if (container.retiredReason === 'superseded_by_active_container') return
   const currentState = normalizedState(container.state)
   const previous = normalizedState(previousState)
+  if (!shouldSyncContainerStateAlert(previous, currentState)) return
   if (!container.isCurrent && (currentState === 'missing' || currentState === 'removed') && previous === currentState) return
   if (isHealthyContainerState(currentState)) await resolveContainerAlert(host, container, previousState, currentState)
   else if (isAbnormalContainerState(currentState)) await createContainerAlert(host, container, previousState, currentState)
+}
+
+async function reconcileCrossHostSwarmReplacements(logicalKeys: Array<string | null>, now: Date) {
+  const swarmKeys = Array.from(new Set(logicalKeys.filter((key): key is string => Boolean(key?.startsWith('swarm:')))))
+  if (!swarmKeys.length) return []
+  const candidates = await prisma.hostContainer.findMany({
+    where: { logicalKey: { in: swarmKeys }, OR: [{ isCurrent: true }, { lastReportedAt: { gte: new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000) } }] },
+    include: { host: { select: { id: true, ip: true, hostname: true, owner: true } } },
+    orderBy: { lastReportedAt: 'desc' },
+  })
+  const activeAlerts = await prisma.alert.findMany({
+    where: { relatedType: 'host_container', relatedId: { in: candidates.map((container) => container.id) }, status: { not: '已解决' } },
+    select: { relatedId: true },
+  })
+  const alertedContainerIds = new Set(activeAlerts.map((alert) => alert.relatedId).filter((id): id is string => Boolean(id)))
+  const eligibleCandidates = candidates.map((container) => ({ ...container, isCurrent: container.isCurrent || alertedContainerIds.has(container.id) }))
+  const pairs = detectCrossHostSwarmReplacements(eligibleCandidates)
+  const byId = new Map(candidates.map((container) => [container.containerId, container]))
+  const migrations = []
+
+  for (const pair of pairs) {
+    const previous = byId.get(pair.previousContainerId)
+    const current = byId.get(pair.currentContainerId)
+    if (!previous || !current) continue
+    await prisma.hostContainer.update({
+      where: { id: previous.id },
+      data: { isCurrent: false, retiredAt: now, retiredReason: 'superseded_by_active_container' },
+    })
+    await resolveContainerAlert(previous.host, previous, previous.state, 'replaced')
+    if (previous.isCurrent) migrations.push({ previous, current })
+  }
+  return migrations
 }
 
 function containerData(container: AgentContainerInput, reportedAt: Date) {
@@ -333,6 +402,8 @@ export async function ingestHostContainers(hostId: string, containers: AgentCont
     }
   })
 
+  const crossHostMigrations = await reconcileCrossHostSwarmReplacements(incoming.map(({ data }) => data.logicalKey), now)
+
   const changedContainers = changedIds.size
     ? await prisma.hostContainer.findMany({ where: { hostId, containerId: { in: [...changedIds] } } })
     : []
@@ -340,9 +411,6 @@ export async function ingestHostContainers(hostId: string, containers: AgentCont
     const previous = previousById.get(container.containerId)
     await syncContainerAlert(host, container, previous?.state)
   }
-
-  const abnormalCurrent = await prisma.hostContainer.findMany({ where: { hostId, state: { in: [...abnormalContainerStates] } } })
-  for (const container of abnormalCurrent) await syncContainerAlert(host, container, previousById.get(container.containerId)?.state)
 
   const restartContainerIds = Array.from(new Set([...replacementPairs, ...restartCountPairs].flatMap((pair) => [pair.previousContainerId, pair.currentContainerId])))
   const restartContainers = restartContainerIds.length
@@ -358,6 +426,9 @@ export async function ingestHostContainers(hostId: string, containers: AgentCont
     const previous = previousById.get(pair.previousContainerId)
     const current = restartContainersById.get(pair.currentContainerId)
     if (previous && current) await createContainerRestartAlert(host, current, previous, 'restart_count_increased')
+  }
+  for (const { previous, current } of crossHostMigrations) {
+    await createContainerRestartAlert(current.host, current, previous, 'task_migrated', previous.host)
   }
 
   return containers.length

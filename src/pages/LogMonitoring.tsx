@@ -444,9 +444,9 @@ export default function LogMonitoring() {
             <Col span={16}><Form.Item name="name" label="规则名称" rules={[{ required: true, message: '请输入规则名称' }]}><Input placeholder="例如：支付失败关键字突增" /></Form.Item></Col>
             <Col span={8}><Form.Item name="enabled" label="启用状态" valuePropName="checked"><Switch checkedChildren="启用" unCheckedChildren="停用" /></Form.Item></Col>
           </Row>
-          <Form.Item name="description" label="说明"><Input.TextArea rows={2} placeholder="说明该规则关注的业务影响和处理建议" /></Form.Item>
+          <Form.Item name="description" label="说明" tooltip="日志需要归属到服务健康度时，请单独写一行：关联服务：服务名。该标记仅用于告警归属，不参与日志匹配。"><Input.TextArea rows={2} placeholder="业务影响、处理建议；可写：关联服务：QuoteSvcGQ" /></Form.Item>
           <Row gutter={16}>
-            <Col span={12}><Form.Item name="service" label="服务/容器"><Select allowClear showSearch optionFilterProp="label" options={serviceOptions} placeholder="不选则匹配全部服务" /></Form.Item></Col>
+            <Col span={12}><Form.Item name="service" label="日志服务过滤" tooltip="该字段参与日志匹配。Windows 文件日志通常按文件名识别服务；仅需关联健康服务时，请使用说明中的“关联服务”标记。"><Select allowClear showSearch optionFilterProp="label" options={serviceOptions} placeholder="不选则匹配全部服务" /></Form.Item></Col>
             <Col span={12}>
               <Form.Item name="hostScope" label="主机范围" rules={[{ required: true, message: '请选择主机范围' }]}>
                 <Radio.Group optionType="button" options={[{ label: '全部主机', value: 'all' }, { label: '单台主机', value: 'single' }, { label: '多台主机', value: 'multiple' }, { label: '主机组', value: 'group' }]} />
