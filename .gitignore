@@ -33,6 +33,8 @@ dist-ssr
 .claude/
 .agents/
 storage/
+.codex-ai-visual-server.mjs
+.codex-vite-visual.config.js
 
 # Internal/private configs and backups
 OFFICE-TEST-settings.json
