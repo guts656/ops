@@ -21,6 +21,12 @@ import dashboardRouter from './routes/dashboard.ts'
 import auditLogsRouter from './routes/auditLogs.ts'
 import selfHealingRouter from './routes/selfHealing.ts'
 import batchJobsRouter from './routes/batchJobs.ts'
+import aiRouter from './routes/ai.ts'
+import platformOperationsRouter from './routes/platformOperations.ts'
+import inspectionsRouter from './routes/inspections.ts'
+import configBaselinesRouter from './routes/configBaselines.ts'
+import networkProbesRouter from './routes/networkProbes.ts'
+import topologyRouter from './routes/topology.ts'
 import { corsOrigin, isProduction, validateSecurityEnv } from './config/env.ts'
 import { prisma } from './db/prisma.ts'
 import { errorHandler } from './middleware/errorHandler.ts'
@@ -36,6 +42,8 @@ import { startSelfHealingEvaluator } from './services/selfHealingEvaluator.ts'
 import { startHostOfflineWatchdog } from './services/hostOfflineWatchdog.ts'
 import { startAgentLogUploadWatchdog } from './services/agentLogUploadWatchdog.ts'
 import { startWindowsWeeklyMaintenanceScheduler } from './services/windowsWeeklyMaintenanceScheduler.ts'
+import { startConfigBaselineScheduler } from './services/configBaselineScheduler.ts'
+import { startNetworkProbeScheduler } from './services/networkProbeScheduler.ts'
 import { setupRealtime } from './services/realtime.ts'
 import { cleanupIgnoredWindowsServiceMonitoring, cleanupLinuxServiceMonitoring } from './data/hostServices.ts'
 
@@ -94,6 +102,12 @@ app.use('/api/dashboard', dashboardRouter)
 app.use('/api/audit/logs', auditLogsRouter)
 app.use('/api/self-healing', selfHealingRouter)
 app.use('/api/batch-jobs', batchJobsRouter)
+app.use('/api/ai', aiRouter)
+app.use('/api/platform-operations', platformOperationsRouter)
+app.use('/api/inspections', inspectionsRouter)
+app.use('/api/config-baselines', configBaselinesRouter)
+app.use('/api/network-probes', networkProbesRouter)
+app.use('/api/topology', topologyRouter)
 app.use(errorHandler)
 
 setupRealtime(server)
@@ -110,6 +124,8 @@ server.listen(port, () => {
   startHostOfflineWatchdog()
   startAgentLogUploadWatchdog()
   startWindowsWeeklyMaintenanceScheduler()
+  startConfigBaselineScheduler()
+  startNetworkProbeScheduler()
   cleanupLinuxServiceMonitoring()
     .then((result) => {
       if (result.services || result.events || result.alertsResolved) console.log('Linux service monitoring cleanup:', result)

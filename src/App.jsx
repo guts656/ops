@@ -19,6 +19,7 @@ import Forbidden from './pages/Forbidden'
 import HostDetail from './pages/HostDetail'
 import Hosts from './pages/Hosts'
 import Inspection from './pages/Inspection'
+import InternalSystem from './pages/InternalSystem'
 import Login from './pages/Login'
 import LogMonitoring from './pages/LogMonitoring'
 import LogQuery from './pages/LogQuery'
@@ -27,6 +28,7 @@ import SslCertificateMonitor from './pages/SslCertificateMonitor'
 import SelfHealingRules from './pages/SelfHealingRules'
 import ServiceTopology from './pages/ServiceTopology'
 import Settings from './pages/Settings'
+import PlatformOperations from './pages/PlatformOperations'
 import { useAppStore } from './stores/appStore'
 import { useAuthStore } from './stores/authStore'
 
@@ -118,7 +120,9 @@ function MainLayout() {
             <Route path="/batch-jobs" element={<ProtectedRoute permission={PERMISSIONS.BATCH_VIEW}><BatchJobs /></ProtectedRoute>} />
             <Route path="/ai" element={<ProtectedRoute permission={PERMISSIONS.AI_VIEW}><AIAssistant /></ProtectedRoute>} />
             <Route path="/inspection" element={<ProtectedRoute permission={PERMISSIONS.INSPECTION_VIEW}><Inspection /></ProtectedRoute>} />
+            <Route path="/dq2-health" element={<ProtectedRoute permission={PERMISSIONS.INTERNAL_VIEW}><InternalSystem /></ProtectedRoute>} />
             <Route path="/settings" element={<ProtectedRoute permission={PERMISSIONS.SETTINGS_VIEW}><Settings /></ProtectedRoute>} />
+            <Route path="/platform-operations" element={<ProtectedRoute permission={PERMISSIONS.SETTINGS_VIEW}><PlatformOperations /></ProtectedRoute>} />
             <Route path="/403" element={<Forbidden />} />
             <Route path="*" element={<Navigate to={getDefaultPath()} replace />} />
           </Routes>

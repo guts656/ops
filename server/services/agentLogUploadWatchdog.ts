@@ -2,6 +2,7 @@ import { prisma } from '../db/prisma.ts'
 import { ingestAlert } from './alertIngestionService.ts'
 import { startOfShanghaiTodayUtc } from '../data/logs.ts'
 import { shanghaiTime } from '../utils/time.ts'
+import { registerPlatformTask, trackPlatformTaskRun } from './platformRuntime.ts'
 
 function watchdogMinutes() {
   const value = Number(process.env.AGENT_LOG_UPLOAD_WATCHDOG_MINUTES || 15)
@@ -110,9 +111,11 @@ export async function checkAgentLogUploadWatchdog() {
 }
 
 export function startAgentLogUploadWatchdog() {
+  const intervalMs = watchdogMinutes() * 60_000
+  registerPlatformTask({ key: 'agent-log-watchdog', name: 'Agent 日志链路监控', category: 'monitor', intervalMs })
   const run = () => {
-    checkAgentLogUploadWatchdog().catch((error) => console.error('Agent log upload watchdog failed:', error))
+    trackPlatformTaskRun('agent-log-watchdog', checkAgentLogUploadWatchdog).catch((error) => console.error('Agent log upload watchdog failed:', error))
   }
   setTimeout(run, 30_000)
-  setInterval(run, watchdogMinutes() * 60_000)
+  setInterval(run, intervalMs)
 }

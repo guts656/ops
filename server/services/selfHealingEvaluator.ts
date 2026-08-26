@@ -3,6 +3,7 @@ import { getSelfHealingExecutionSuppression, recordSelfHealingExecutionFromEvalu
 import { loadProbeHostConnection } from '../data/hostConnections'
 import { executeHostServiceControl, type ServiceControlAction } from './hostServiceControl'
 import type { SelfHealingAction, SelfHealingActionResult, SelfHealingCondition, SelfHealingRule } from '../../src/types/selfHealing'
+import { registerPlatformTask, trackPlatformTaskRun } from './platformRuntime.ts'
 
 interface ConditionResult {
   matched: boolean
@@ -425,12 +426,13 @@ export function startSelfHealingEvaluator() {
   if (started) return
   started = true
   const intervalMs = Math.max(5000, Number(process.env.SELF_HEALING_EVALUATOR_INTERVAL_MS || 30000))
+  registerPlatformTask({ key: 'self-healing', name: '自愈规则评估', category: 'monitor', intervalMs })
 
   async function tick() {
     if (running) return
     running = true
     try {
-      await runSelfHealingEvaluatorOnce()
+      await trackPlatformTaskRun('self-healing', runSelfHealingEvaluatorOnce)
     } catch (error) {
       console.error('自愈规则评估调度失败', error)
     } finally {

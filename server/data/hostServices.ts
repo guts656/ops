@@ -178,6 +178,11 @@ function isIgnoredService(service: Pick<HostServiceRow, 'metadata'>) {
   return metadataObject(service.metadata).ignored === true
 }
 
+export function isTopologyVisibleHostService(service: WindowsServiceCandidate & Pick<HostServiceRow, 'metadata'>, hostOs: string) {
+  if (isLinuxOs(hostOs)) return false
+  return !isHiddenStoppedBaseline(service) && !isIgnoredService(service) && !isWindowsSystemService(service)
+}
+
 function hasEverBeenHealthy(service: Pick<HostServiceRow, 'metadata' | 'status'>) {
   return metadataObject(service.metadata).everHealthy === true || isHealthyStatus(service.status)
 }

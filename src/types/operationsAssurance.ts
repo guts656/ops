@@ -1,0 +1,15 @@
+export type InspectionStatus = 'passed' | 'warning' | 'failed' | 'running'
+export interface InspectionTemplate { id: string; name: string; description: string; checks: string[]; builtin: boolean }
+export interface InspectionRunItem { id: string; checkKey: string; name: string; category: string; status: InspectionStatus; detail: string; evidence: Record<string, unknown> }
+export interface InspectionRun { id: string; templateId?: string; templateName: string; status: InspectionStatus; summary: string; operator: string; startedAt: string; completedAt?: string; items: InspectionRunItem[] }
+
+export interface AssuranceHost { id: string; ip: string; hostname: string; os: 'Linux' | 'Windows'; status?: string; agentStatus?: string; agentVersion?: string }
+export type BaselineStatus = 'unknown' | 'running' | 'compliant' | 'drift' | 'error'
+export interface ConfigBaselineInput { name: string; description?: string; enabled?: boolean; hostId: string; targetDirectory: string; fileName: string; expectedMd5?: string; expectedContentBase64?: string; maxFileSize?: number; intervalMinutes?: number; cooldownMinutes?: number; alertLevel?: '紧急' | '严重' | '警告' | '提示' }
+export interface ConfigBaseline extends ConfigBaselineInput { id: string; expectedMd5: string; host: AssuranceHost; lastCheckedAt?: string; lastTriggeredAt?: string; lastStatus: BaselineStatus; lastActualMd5?: string; lastError?: string; createdBy: string; createdAt: string; updatedAt: string }
+export interface ConfigBaselineCheck { id: string; baselineId: string; batchJobId?: string; status: BaselineStatus; expectedMd5: string; actualMd5?: string; detail: string; errorMessage?: string; alertId?: string; notificationResults: string[]; startedAt: string; completedAt?: string; baseline: ConfigBaseline }
+
+export type NetworkProbeType = 'ping' | 'tcp' | 'dns' | 'http'
+export interface NetworkProbeInput { name: string; description?: string; enabled?: boolean; type: NetworkProbeType; target?: string; port?: number | null; url?: string | null; method?: 'GET' | 'HEAD'; keyword?: string; expectedStatus?: number | null; expectedAddress?: string | null; sourceHostId?: string | null; timeoutMs?: number; intervalSeconds?: number; failureThreshold?: number; cooldownMinutes?: number; alertLevel?: '紧急' | '严重' | '警告' | '提示' }
+export interface NetworkProbeRule extends NetworkProbeInput { id: string; sourceHost?: AssuranceHost; lastCheckedAt?: string; lastTriggeredAt?: string; lastHealthyAt?: string; consecutiveFailures: number; triggerCount: number; lastStatus: 'unknown' | 'healthy' | 'failed'; lastLatencyMs?: number; lastResolvedAddress?: string; lastStatusCode?: number; lastResponseSnippet: string; lastError?: string; createdAt: string; updatedAt: string }
+export interface NetworkProbeHistory { id: string; ruleId: string; status: 'healthy' | 'failed'; latencyMs?: number; resolvedAddress?: string; statusCode?: number; responseSnippet: string; errorMessage?: string; alertId?: string; notificationResults: string[]; checkedAt: string; rule: NetworkProbeRule }

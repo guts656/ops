@@ -1,0 +1,845 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<title>DQ2 連線健檢</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+
+<style>
+  :root{
+    --bg:#0a0e27; --card:#151d34; --card2:#1d2945; --hair:#2c385d;
+    --ink:#eef4ff; --ink2:#c7d2e8; --muted:#93a4c3; --accent:#4b89ff;
+    --ok:#52c41a; --warn:#faad14; --fail:#ff4d4f; --skip:#7f9298;
+    --okbg:#16351d; --warnbg:#3a2c11; --failbg:#3a1d27; --skipbg:#1e283d;
+    --mono:"Consolas",ui-monospace,Menlo,monospace;
+    --sans:-apple-system,"Segoe UI","Microsoft JhengHei","PingFang TC",sans-serif;
+  }
+  @media (prefers-color-scheme: light){
+    :root:not([data-theme="dark"]){
+      --bg:#f2f5f4; --card:#fff; --card2:#e9efee; --hair:#d3dcdd;
+      --ink:#101a1f; --ink2:#26383f; --muted:#5d7178; --accent:#0d6e7d;
+      --ok:#1e7a53; --warn:#9a6512; --fail:#a63527; --skip:#6d7f85;
+      --okbg:#dcefe3; --warnbg:#f6e9cf; --failbg:#f6dcd8; --skipbg:#e5eaea;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 var(--sans);-webkit-text-size-adjust:100%}
+  .wrap{max-width:80rem;margin:0 auto;padding:0 16px 40px}
+  header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--hair);position:sticky;top:0;background:var(--bg);z-index:3}
+  h1{font-size:16px;margin:0;font-weight:700}
+  .ver{font-family:var(--mono);font-size:11px;font-weight:400;color:var(--muted);letter-spacing:.04em}
+  .grow{flex:1}
+  button,select,input{font:13px var(--sans);color:var(--ink);background:var(--card);border:1px solid var(--hair);border-radius:7px;padding:6px 10px}
+  button{cursor:pointer} button.pri{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:700}
+  button.danger{color:var(--fail)}
+  button:disabled{opacity:.5;cursor:default}
+  .row{display:flex;gap:6px;overflow-x:auto;padding:8px 0;align-items:center}
+  .row button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+  .connection-strip{display:flex;align-items:center;gap:7px;padding:8px 0}
+  .connection-strip .row{flex:1;min-width:0;padding:0}
+  #connections{flex:0 0 auto;white-space:nowrap}
+  .verdict{margin:10px 0;padding:14px;border-radius:10px;border-left:5px solid var(--muted);background:var(--card)}
+  .verdict b{display:block;font-size:19px} .verdict small{font-family:var(--mono);font-size:11.5px;color:var(--muted)}
+  .cat{background:var(--card);border:1px solid var(--hair);border-radius:10px;margin:8px 0;overflow:hidden}
+  .cat>summary{display:flex;align-items:center;gap:9px;padding:11px 13px;cursor:pointer;font-weight:600;list-style:none}
+  .cat>summary::-webkit-details-marker{display:none}
+  .dot{width:9px;height:9px;border-radius:50%;flex:0 0 9px}
+  .cnt{margin-left:auto;font-family:var(--mono);font-size:12px;color:var(--muted)}
+  .item{display:flex;gap:9px;padding:8px 13px;border-top:1px solid var(--hair);font-size:13.5px;align-items:baseline}
+  .item .nm{flex:1;min-width:0}
+  .item .de{font-family:var(--mono);font-size:11.5px;color:var(--muted);display:block;word-break:break-all}
+  .ms{font-family:var(--mono);font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .pill{font-family:var(--mono);font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;padding:2px 6px;border-radius:5px;flex:0 0 auto}
+  .ok{color:var(--ok);background:var(--okbg)} .warn{color:var(--warn);background:var(--warnbg)}
+  .fail{color:var(--fail);background:var(--failbg)} .skip{color:var(--skip);background:var(--skipbg)}
+  .info{color:var(--accent);background:var(--card2)}
+  .spark{display:block;width:100%;height:36px;margin-top:6px}
+  dialog{background:var(--card);color:var(--ink);border:1px solid var(--hair);border-radius:12px;padding:18px;max-width:19rem}
+  dialog::backdrop{background:rgba(0,0,0,.55)}
+  dialog label{display:block;font-size:12px;color:var(--muted);margin:10px 0 3px}
+  dialog input{width:100%}
+  .note{font-size:12px;color:var(--muted);margin-top:9px}
+  #live{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--hair);
+        border-radius:10px;overflow:hidden;margin:8px 0;font-family:var(--mono);font-size:12.5px}
+  #live th{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
+           font-weight:500;background:var(--card2);padding:6px 8px;text-align:right;white-space:nowrap}
+  #live th:first-child{text-align:left}
+  #live td{padding:6px 8px;border-top:1px solid var(--hair);text-align:right;
+           font-variant-numeric:tabular-nums;white-space:nowrap}
+  #live td:first-child{text-align:left;font-size:11.5px}
+  #live td.stale{color:var(--muted)}
+  #live tr.hit td{background:var(--card2)}
+  #live tbody tr{cursor:pointer}
+  #kbox{background:var(--card);border:1px solid var(--hair);border-radius:10px;margin:8px 0;padding:11px 13px}
+  #kbox h3{margin:0 0 2px;font-size:14px}
+  #kbox .meta{font-family:var(--mono);font-size:11.5px;color:var(--muted)}
+  #kbox svg{display:block;width:100%;height:120px;margin:8px 0 2px}
+  #kbox button{float:right;margin-top:-2px}
+  #kbox svg{touch-action:none;cursor:crosshair}
+  #kread{font-family:var(--mono);font-size:11.5px;color:var(--muted);min-height:1.5em;white-space:nowrap;overflow-x:auto}
+  #kread b{color:var(--ink);font-weight:600}
+  #sbox{padding:0;max-width:26rem;width:min(26rem,calc(100vw - 2rem))}
+  #sbox .shead{display:flex;align-items:center;gap:8px;padding:11px 13px;border-bottom:1px solid var(--hair)}
+  #sbox .shead b{font-size:13px}
+  #sbox .slist{max-height:min(60vh,22rem);overflow:auto}
+  #sbox .hit{display:flex;gap:8px;align-items:baseline;padding:7px 12px;border-top:1px solid var(--hair);
+             font-size:13px}
+  #sbox .hit:first-child{border-top:0}
+  #sbox .hit:hover{background:var(--card2)}
+  #sbox .hit code{font-family:var(--mono);font-size:11.5px;color:var(--ink2);background:none;padding:0}
+  #sbox .hit b{margin-left:auto;font-weight:500;color:var(--muted);font-size:12px}
+  #sbox .hit.in{color:var(--muted)}
+  #sbox .hit.in .done{font-size:12px;color:var(--ok)}
+  #sbox .msg{padding:9px 12px;font-size:12.5px;color:var(--muted)}
+  #sbox button.add{padding:1px 8px;font-size:13px;line-height:1.4;border-radius:6px;flex:0 0 auto}
+  #connbox{width:min(34rem,calc(100vw - 2rem));max-width:34rem;padding:0;overflow:hidden}
+  .dialog-head{display:flex;align-items:flex-start;gap:12px;padding:15px 17px;border-bottom:1px solid var(--hair)}
+  .dialog-head b{display:block;font-size:15px}
+  .dialog-head .note{margin:2px 0 0}
+  .icon-btn{width:32px;height:32px;padding:0;display:grid;place-items:center;font-size:18px;line-height:1;flex:0 0 auto}
+  #connform{padding:14px 17px 16px;border-bottom:1px solid var(--hair)}
+  #connform label{margin-top:8px}
+  #connform label:first-child{margin-top:0}
+  #connform textarea{height:5rem;resize:vertical}
+  .field-hint{font:11px/1.45 var(--mono);color:var(--muted);margin-top:4px}
+  .dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+  .conn-list-head{display:flex;align-items:center;padding:10px 17px 6px;color:var(--muted);font-size:11px;text-transform:uppercase}
+  .conn-list{max-height:min(34vh,15rem);overflow:auto;padding:0 17px 10px}
+  .conn-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--hair)}
+  .conn-row:first-child{border-top:0}
+  .conn-name{display:flex;align-items:center;gap:7px;min-width:0;font-weight:600}
+  .conn-name span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .conn-host{font:11px/1.5 var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .conn-tag{border:1px solid var(--hair);border-radius:5px;padding:1px 5px;color:var(--muted);font:10px var(--mono);white-space:nowrap}
+  .conn-tag.current{border-color:var(--accent);color:var(--accent)}
+  .conn-actions{display:flex;gap:5px}
+  .conn-actions button{width:30px;height:30px;padding:0;font-size:15px}
+  #live td.rm{width:1.6rem;padding-left:0;text-align:center}
+  #live td.rm span{cursor:pointer;color:var(--muted);font-size:12px}
+  #live td.rm span:hover{color:var(--fail)}
+  textarea{width:100%;height:9rem;font:11.5px var(--mono);background:var(--card2);color:var(--ink);border:1px solid var(--hair);border-radius:8px;padding:8px}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <header>
+    <h1>DQ2 連線健檢 <span class="ver" id="ver"></span></h1><span class="grow"></span>
+    <span class="ms" id="stamp">—</span>
+    <button id="login">帳密</button>
+    <button class="pri" id="run">開始檢查</button>
+  </header>
+  <div class="connection-strip">
+    <div class="row" id="gsel"></div>
+    <button id="connections" title="新增或管理連線">＋ 連線</button>
+  </div>
+  <div class="row">
+    <span class="ms" id="sdkver">SDK —</span>
+  </div>
+  <table id="live" hidden><thead><tr><th>商品</th><th>成交時間</th><th>價</th><th>總量</th><th>單量</th><th></th></tr></thead><tbody></tbody></table>
+  <div class="row">
+    <select id="stype"><option value="F">F 期貨</option><option value="F2">F2 複式期</option>
+      <option value="O">O 選擇權</option><option value="S">S 證券</option><option value="Z">Z 零股</option>
+      <option value="SW">SW 權證</option><option value="ZW">ZW 零股權證</option>
+      <option value="S,Z,F,F2,O">全部</option></select>
+    <input id="skw" placeholder="商品查詢：TXF / 2330 / 台積" style="flex:1;min-width:8rem">
+    <button id="sgo">查詢</button>
+  </div>
+  <dialog id="sbox"></dialog>
+  <div id="kbox" hidden></div>
+
+  <div id="out"></div>
+  <p class="note" id="foot"></p>
+  <details class="cat"><summary>診斷文字（可複製回報）</summary>
+    <div class="item" style="display:block"><textarea id="diag" readonly></textarea>
+      <button id="copy" style="margin-top:8px">複製</button></div>
+  </details>
+</div>
+
+<dialog id="dlg">
+  <b>DQ2 帳密</b>
+  <div class="note">用你自己的 DQ2 帳號（<span style="font-family:var(--mono)">nats_users</span>）。uid 會記在這台裝置，密碼只留這個分頁、關頁即消。</div>
+  <label>uid</label><input id="u" autocomplete="username">
+  <label>密碼</label><input id="p" type="password" autocomplete="current-password">
+  <div class="note" id="dlgerr" style="color:var(--fail);margin-top:10px" hidden></div>
+  <div style="display:flex;gap:8px;margin-top:14px">
+    <button class="pri" id="ok" style="flex:1">確定</button><button id="cancel">取消</button>
+  </div>
+</dialog>
+
+<dialog id="connbox">
+  <div class="dialog-head">
+    <div><b id="conntitle">新增連線</b><div class="note">自訂連線只保存在這個瀏覽器，不會上傳帳密或設定。</div></div>
+    <span class="grow"></span><button type="button" class="icon-btn" id="connclose" title="關閉" aria-label="關閉">×</button>
+  </div>
+  <form id="connform">
+    <label for="cname">顯示名稱</label><input id="cname" maxlength="30" autocomplete="off" placeholder="例如：客戶 UAT">
+    <label for="chost">主機地址</label><input id="chost" maxlength="255" inputmode="url" autocomplete="off" placeholder="dq2.example.com">
+    <div class="field-hint">可貼上 wss:// 位址；系統固定連接 /nats/ 與 /dispatcher。</div>
+    <label for="cwatch">預設監控商品（可選）</label><textarea id="cwatch" spellcheck="false" placeholder="I.F.TWF.TXF.HOT&#10;I.S.TWS.2330"></textarea>
+    <div class="field-hint">每行一個，也可用逗號分隔；最多 20 個。</div>
+    <div class="note" id="connerr" style="color:var(--fail);margin-top:8px" hidden></div>
+    <div class="dialog-actions"><button type="button" id="connreset">清空</button><button type="submit" class="pri" id="connsave">儲存並選用</button></div>
+  </form>
+  <div class="conn-list-head"><span>目前連線</span><span class="grow"></span><span id="conncount"></span></div>
+  <div class="conn-list" id="connlist"></div>
+</dialog>
+
+<script src="dq2apilib.js"></script>
+<script>
+const VER = '20260824.01';   // YYYYMMDD.NN
+
+const BUILTIN_GROUPS = {
+  'office-uat': { name:'OFFICE UAT', host:'idq2-uat.icetech.com.tw',
+    watch:['I.F.TWF.TXF.HOT','I.F.CME.6A.HOT','I.S.TWS.2330'] },
+  // TFN 正式沒有 I.S.TWS
+  'tfn':        { name:'TFN 正式',   host:'dc131.icetech.com.tw',
+    watch:['I.F.TWF.TXF.HOT','I.F.CME.6A.HOT'] },
+};
+const CONN_KEY = 'dq2mon.connections.v1';
+const SELECTED_CONN_KEY = 'dq2mon.connection.selected';
+const TH = { connOk:3000, connWarn:8000, skewWarn:2, skewFail:5, histWait:12000, kGapWarn:5 };
+
+const dec = new TextDecoder();
+const sleep = ms => new Promise(r=>setTimeout(r,ms));
+const st = (s,name,detail,ms) => ({status:s,name,detail,ms});
+const esc = v => String(v??'').replace(/[&<>"']/g,c=>({
+  '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+}[c]));
+const normalizeHost = raw => {
+  let value=String(raw||'').trim();
+  if(!value) throw new Error('請填主機地址');
+  if(!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) value='wss://'+value;
+  let url; try{ url=new URL(value); }catch{ throw new Error('主機地址格式不正確'); }
+  if(url.protocol!=='wss:' || url.username || url.password || url.search || url.hash)
+    throw new Error('請使用 wss:// 主機地址，不要包含帳密、查詢參數或錨點');
+  const path=url.pathname.replace(/\/+$/,'');
+  if(path && path!=='/nats' && path!=='/dispatcher')
+    throw new Error('主機地址不需要路徑，只要填網域或 IP');
+  return url.host.toLowerCase();
+};
+const normalizeWatch = raw => {
+  const watch=[...new Set(String(raw||'').split(/[\s,;]+/).map(x=>x.trim()).filter(Boolean))];
+  if(watch.length>20) throw new Error('預設監控商品最多 20 個');
+  const bad=watch.find(x=>x.length>80 || !/^[A-Za-z0-9._+^-]+$/.test(x));
+  if(bad) throw new Error('商品代碼格式不正確：'+bad);
+  return watch;
+};
+const sanitizeConnections = rows => Array.isArray(rows) ? rows.flatMap(row=>{
+  try{
+    const id=String(row?.id||'');
+    const name=String(row?.name||'').trim().slice(0,30);
+    if(!/^custom-[a-z0-9-]+$/i.test(id) || !name || BUILTIN_GROUPS[id]) return [];
+    return [{id,name,host:normalizeHost(row.host),watch:normalizeWatch(Array.isArray(row.watch)?row.watch.join('\n'):row.watch)}];
+  }catch{return [];}
+}).slice(0,30) : [];
+const CONNECTIONS = {
+  rows:[],
+  load(){ try{this.rows=sanitizeConnections(JSON.parse(localStorage.getItem(CONN_KEY)||'[]'));}catch{this.rows=[];} },
+  save(rows){ localStorage.setItem(CONN_KEY,JSON.stringify(rows)); this.rows=rows; },
+};
+CONNECTIONS.load();
+let GROUPS = Object.assign({},BUILTIN_GROUPS,...CONNECTIONS.rows.map(x=>({[x.id]:x})));
+// info = 純資訊，不參與判定也不算進分數
+const judged = a => a.filter(i=>i.status!=='info');
+const worst = arr => { const a=judged(arr);
+  return !a.length?'skip':a.some(i=>i.status==='fail')?'fail':a.some(i=>i.status==='warn')?'warn':
+         a.every(i=>i.status==='skip')?'skip':'ok'; };
+
+// SDK 的 callback 給序列化 bytes，沒有匯出解碼器，只能自己解
+function* pbF(b){ let i=0;
+  while(i<b.length){
+    let k=0n,s=0n; for(;;){const c=BigInt(b[i++]); k|=(c&0x7fn)<<s; if(c<0x80n)break; s+=7n;}
+    const f=Number(k>>3n), wt=Number(k&7n);
+    if(wt===0){let v=0n,s2=0n;for(;;){const c=BigInt(b[i++]);v|=(c&0x7fn)<<s2;if(c<0x80n)break;s2+=7n;} yield[f,v];}
+    else if(wt===2){let n=0,s2=0n;for(;;){const c=BigInt(b[i++]);n|=Number((c&0x7fn)<<s2);if(c<0x80n)break;s2+=7n;} yield[f,b.subarray(i,i+n)]; i+=n;}
+    else if(wt===5){ yield[f,new DataView(b.buffer,b.byteOffset+i,4).getFloat32(0,true)]; i+=4;}
+    else if(wt===1){ yield[f,new DataView(b.buffer,b.byteOffset+i,8).getFloat64(0,true)]; i+=8;}
+    else break; } }
+function decRealtime(b){ const o={};
+  for(const [f,v] of pbF(b)){
+    if(f===2)o.symb=dec.decode(v); else if(f===3)o.send=dec.decode(v);
+    else if(f===4)o.date=Number(v); else if(f===5)o.time=v;
+    else if(f===7)for(const[g,w] of pbF(v)){          // Deal
+      if(g===2)o.hasDeal=true;
+      // Deal 兼用成交與盤口：看欄位有沒有上 wire，不能看值
+      if(g===2)o.price=w; else if(g===3)o.vol=Number(w); else if(g===4)o.totvol=Number(w); }
+  } return o; }
+// proto3 不傳預設值：code=0 時欄位不存在 → 預設 0
+function decHD(b){ const o={code:0,omks:[],tbls:[]};
+  for(const [f,v] of pbF(b)){
+    if(f===1)o.code=Number(BigInt.asIntN(32,v)); else if(f===2)o.msg=dec.decode(v);
+    else if(f===3)o.type=dec.decode(v);
+    else if(f===11){const k={};for(const[g,w] of pbF(v)){
+      if(g===2)k.dt=Number(w); else if(g===3)k.o=w; else if(g===4)k.h=w;
+      else if(g===5)k.l=w; else if(g===6)k.c=w; else if(g===7)k.v=Number(w);} o.omks.push(k);}
+    else if(f===12){const t={};for(const[g,w] of pbF(v)){ if(g===2)t.dt=Number(w); } o.tbls.push(t);}
+  } return o; }
+
+function decQuote2(b){ const o={code:0,searchs:[]};
+  for(const [f,v] of pbF(b)){ if(f===1)o.code=Number(BigInt.asIntN(32,v));
+    else if(f===2)o.msg=dec.decode(v); else if(f===3)o.type=dec.decode(v);
+    else if(f===11){ const x={}; for(const[g,w] of pbF(v)){ if(g===1)x.symbol=dec.decode(w); if(g===2)x.name=dec.decode(w); } o.searchs.push(x); } }
+  return o; }
+
+// date=YYYYMMDD, time=HHMMSSmmmuuunnnppp → 毫秒。兩邊都是台北牆上時鐘，差值才有意義（跨日也對）
+const wallMs = (date,time) => { const d=String(date), h=String(time).padStart(18,'0');
+  return Date.UTC(+d.slice(0,4), +d.slice(4,6)-1, +d.slice(6,8),
+                  +h.slice(0,2), +h.slice(2,4), +h.slice(4,6), +h.slice(6,9)); };
+const clientWallMs = () => { const n=nowTW();
+  return Date.UTC(n.getFullYear(),n.getMonth(),n.getDate(),n.getHours(),n.getMinutes(),n.getSeconds(),n.getMilliseconds()); };
+// 伺服器「現在」＝ 最後一筆心跳 + 本機經過時間；新鮮度用它當基準，不受客戶端時鐘影響
+const serverNowMs = beat => beat ? wallMs(beat.date,beat.systime) + (Date.now()-beat.at) : clientWallMs();
+
+const nowTW = () => new Date(Date.now()+(new Date().getTimezoneOffset()+480)*60000);
+const num = v => v===undefined||v===null ? '—' : (typeof v==='number' ? String(Number(v.toFixed(6))) : String(v));
+const hhmmss = t => { const h=String(t).padStart(18,'0'); return `${h.slice(0,2)}:${h.slice(2,4)}:${h.slice(4,6)}`; };
+
+// 常駐連線：連一次就一直訂著，每輪健檢重用
+const LIVE = { inst:null, gkey:null, cred:null, connMs:null, beat:null, rows:new Map(), msgs:[], hist:{}, info:{} };
+
+function liveTeardown(){
+  try{ LIVE.inst?.release?.(); }catch{ try{ LIVE.inst?.Disconnect(); }catch{} }
+  LIVE.inst=null; LIVE.gkey=null; LIVE.cred=null; LIVE.conn=null; LIVE.rows.clear(); LIVE.beat=null;
+  LIVE.hist={}; LIVE.info={}; LIVE.msgs.length=0;
+}
+
+// 解出可訂閱的 subject：.HOT → 用 quote2.history_hot 換成當月合約；一律補 Level 後綴 .1
+async function resolveSub(dq2, want){
+  if(!/\.HOT$/.test(want)) return { sym:want, note:'' };
+  const base=want.replace(/\.HOT$/,'');
+  const d=nowTW(), td=+`${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`;
+  const key='quote2.history_hot';
+  // 逾時再試一次；退回品種一定訂不到，會變成假的「找不到合約」
+  for(let attempt=0; attempt<2; attempt++){
+    delete LIVE.hist[key];
+    dq2.QryHistoryData(JSON.stringify({s:'quote2',c:'history_hot',d:{symbol:base,tradingDate:td}}));
+    for(let i=0;i<50 && !LIVE.hist[key];i++) await sleep(100);
+    const h=LIVE.hist[key];
+    if(h){ const q=decQuote2(h.bytes);
+      if(q.code===0 && q.msg && q.msg[0]==='{'){ try{ const hot=JSON.parse(q.msg).hot; if(hot) return {sym:hot,note:''}; }catch{} }
+      return { sym:base, note:'熱門月回應異常（code='+q.code+'），改用品種訂閱' };
+    }
+  }
+  return { sym:base, note:'查熱門月逾時（quote2.history_hot 沒回應），改用品種訂閱' };
+}
+
+async function ensureLive(g, gkey, cred, alive=()=>true){
+  if(LIVE.inst && LIVE.conn===1 && LIVE.gkey===gkey && LIVE.cred &&
+     LIVE.cred.uid===cred.uid && LIVE.cred.pass===cred.pass) return { reused:true };
+  liveTeardown();
+  const dq2 = dq2wasmapilib.createInstance('dq2mon');
+  LIVE.inst=dq2; LIVE.gkey=gkey; LIVE.cred=cred;
+  let conn=null;
+  dq2.setOnConnectStatusFunc(s=>{ conn=s; LIVE.conn=s; });
+  dq2.setOnServerTimeFunc((date,systime)=>{ LIVE.beat={date,systime,at:Date.now()}; });
+  // commodity 給的是 JSON 字串，不是 protobuf bytes
+  dq2.setOnCommodityDataFunc((subject,data)=>{
+    const txt = typeof data==='string' ? data
+              : (data && data.length ? dec.decode(data instanceof Uint8Array?data:new Uint8Array(data)) : '');
+    if(!txt) return;
+    LIVE.info[String(subject)]={at:Date.now(), text:txt}; });
+  dq2.setOnHistoryDataFunc((type,data)=>{ if(!data)return;
+    LIVE.hist[type]={at:Date.now(),bytes:data instanceof Uint8Array?data:new Uint8Array(data)}; });
+  dq2.setOnMessageDataFunc((code,msg)=>{ LIVE.msgs.push(code+':'+String(msg).slice(0,90));
+    if(LIVE.msgs.length>40) LIVE.msgs.splice(0,20); });
+  dq2.setOnQuoteDataFunc((symbol,data)=>{
+    const rt=decRealtime(data instanceof Uint8Array?data:new Uint8Array(data));
+    // callback 的 symbol 可能是訂閱名或核心的長代碼；兩種 key 都對得上
+    const row = LIVE.rows.get(symbol) || LIVE.rows.get(String(symbol).replace(/\.\d$/,''))
+             || (rt.symb ? LIVE.rows.get(rt.symb) : null);
+    if(!row) return;
+    row.ticks++; row.at=Date.now();
+    if(rt.price!==undefined){ row.price=rt.price; row.vol=rt.vol; if(rt.totvol!==undefined)row.totvol=rt.totvol;
+      row.dp=Math.max(row.dp||0, dpOf(rt.price)); }
+    // 第一筆是 dq2.mkt 快照，頂層時間是「快照最後更新時間」不是成交時間
+    if(!row.seen){ row.seen=true; if(rt.date&&rt.time) row.snapTime=rt.time; return; }
+    // 增量成交幀會省略頂層 Date/Time，沒帶就不動時間
+    if(rt.hasDeal && rt.date && rt.time){ row.date=rt.date; row.time=rt.time; }
+  });
+
+  const t=Date.now();
+  const addr = g.host+'/nats/|'+g.host+'/dispatcher';
+  try{ await dq2.Connect('dq2mon','IceTech','X4', addr, cred.uid, cred.pass, 1); }
+  catch(e){ LIVE.msgs.push('Connect throw: '+e.message); }
+  for(let i=0;i<80 && conn===null;i++) await sleep(100);
+  LIVE.connMs=Date.now()-t;
+  if(conn!==1){ const err=LIVE.msgs.find(m=>/Authorization|Authentication|credential/i.test(m));
+    const ms=LIVE.connMs; liveTeardown(); return { reused:false, failed:true, authErr:err, ms }; }
+
+  dq2.SubQuote('dq2.time.sec.I');                       // 心跳
+  for(const want of (g.watch||[])){
+    if(!alive()) return { reused:false, aborted:true, ms:LIVE.connMs };   // 換群了就別再往新連線裡塞舊商品
+    const r0 = await resolveSub(dq2, want);
+    const q1 = r0.sym+'.1';
+    const row = { want, sym:r0.sym, q1, note:r0.note, ticks:0, fixed:true,   // 預設商品，不可移除
+                  price:undefined, vol:undefined, totvol:undefined, date:0, time:0, at:0, rc:dq2.SubQuote(q1) };
+    LIVE.rows.set(q1,row); LIVE.rows.set(r0.sym,row);   // 兩種 key 都指同一列
+  }
+  for(const want of WATCH.get(gkey)) { if(!alive()) break; try{ await addWatch(want); }catch{} }
+  return { reused:false, ms:LIVE.connMs };
+}
+
+const liveRows = () => [...new Set(LIVE.rows.values())];
+// 小數位取「看過最多的那個」並固定住，價格欄寬才不會跟著跳
+const dpOf = v => { const t=String(Number(v.toFixed(6))), i=t.indexOf('.'); return i<0?0:t.length-i-1; };
+
+// OutputMessage 回來的錯誤會直接決定有沒有報價，不能只當參考
+function sdkErrors(){
+  const denied=new Set(), notFound=new Set();
+  for(const m of LIVE.msgs){
+    const d=m.match(/PERMISSIONS_VIOLATION \(publish ([^)]+)\)/);
+    if(d) denied.add(d[1].trim());
+    const n=m.match(/^-1:(I\.[A-Za-z0-9._+^-]+)/);
+    if(n) notFound.add(n[1]);
+  }
+  return { denied:[...denied], notFound:[...notFound] };
+}
+
+async function runSDK(g, gkey, cred, alive=()=>true){
+  const items=[];
+  if(typeof dq2wasmapilib==='undefined')
+    return { items:[st('fail','SDK 載入','找不到 dq2apilib.js（要與本頁同目錄）')], bars:[] };
+
+  const previousBeatAt=LIVE.beat?.at||0;
+  const e = await ensureLive(g, gkey, cred, alive);
+  if(e.aborted||!alive()) return { items, bars:[], aborted:true };
+  if(e.failed){
+    items.push(st('fail','N1 連線', e.authErr
+      ? '認證被拒：'+e.authErr+'　→ 帳號或密碼不對，或這組帳號不屬於這一群'
+      : '連不上 wss://'+g.host+'/nats/（'+e.ms+'ms 未成功）　→ 可能是 443 出站被防火牆／Proxy 擋、DNS 解不到，或伺服器沒起來', e.ms));
+    return { items, bars:[] };
+  }
+  const dq2=LIVE.inst;
+  items.push(st(e.reused?'ok':(e.ms<=TH.connOk?'ok':e.ms<=TH.connWarn?'warn':'fail'),'N1 連線',
+    e.reused?'常駐連線持續中（wss://'+g.host+'/nats/ + /dispatcher）'
+            :'wss://'+g.host+'/nats/ + /dispatcher 已連上（含 WASM 核心載入）', e.reused?null:e.ms));
+
+  for(let i=0;i<40 && (!LIVE.beat||LIVE.beat.at<=previousBeatAt);i++) await sleep(100);
+  const beatAge=LIVE.beat ? Date.now()-LIVE.beat.at : Infinity;
+  if(!LIVE.beat||beatAge>5000) items.push(st('fail','N2 伺服器時間心跳','5 秒內沒有新 dq2.time.sec.I（merger、JetStream 或連線有問題）'));
+  else{
+    const skewMs = clientWallMs() - serverNowMs(LIVE.beat), skew=Math.abs(skewMs)/1000;
+    items.push(st('ok','N2 伺服器時間心跳',LIVE.beat.date+' '+hhmmss(LIVE.beat.systime)));
+    items.push(st(skew<=TH.skewWarn?'ok':skew<=TH.skewFail?'warn':'fail','N3 時鐘偏移',
+      '你的電腦'+(skewMs>=0?'快':'慢')+' '+skew.toFixed(1)+'s（本機須為 UTC+8；只影響這一項，不影響新鮮度判定）'));
+  }
+
+  const rows=liveRows();
+  if(!rows.length){ items.push(st('skip','N4-N6 報價','這一群沒設觀察商品')); return {items,bars:[]}; }
+
+  // 判定只看「第一個預設商品」——其他列（含自己加的）只是給人看，不該左右結論
+  const main = rows.find(r=>r.fixed) || rows[0];
+  const err  = sdkErrors();
+
+  // SubQuote 的同步回傳只代表送出去了，失敗是非同步回來的
+  const killer = err.denied.includes('dq2.mkt');
+  items.push(st(err.denied.length?'fail':'ok','N4 權限／協定',
+    err.denied.length
+      ? 'NATS 拒絕發佈：'+err.denied.join('、')+
+        (killer?'　→ 拿不到 dq2.mkt 快照，核心因此訂不到任何報價（下面的「沒有 tick」是這個造成的，不是收盤）'
+               :'　→ 這一群的帳號 pub.allow 少了這些 subject')
+      : '沒有被拒的發佈'));
+
+  // rc 是同步回傳；-1「找不到合約」事後才由 OutputMessage 回來
+  const subBad = main.rc===-1||main.rc===-2||err.notFound.includes(main.sym);
+  items.push(st(subBad?'fail':'ok','N5 訂閱狀態',
+    main.q1 + (subBad
+      ? '　' + (main.note || (err.notFound.includes(main.sym)?'找不到合約':'未連線(rc='+main.rc+')'))
+      : '　已訂閱')));
+
+  // 只看「訂了有沒有東西回來」，內容不判定；跳不跳看上面的報價表
+  const quoteAge=main.at ? (Date.now()-main.at)/1000 : Infinity;
+  items.push(st(!main.ticks?'fail':quoteAge<=10?'ok':'warn','N6 收到報價',
+    main.ticks ? main.ticks+' 筆　'+(main.time ? '最後成交 '+hhmmss(main.time)
+                                              : '觀察期間沒有成交'+(main.snapTime?'（快照 '+hhmmss(main.snapTime)+'）':''))+
+                 (quoteAge>10?'　最近 '+Math.round(quoteAge)+' 秒沒有新資料':'')
+               : '訂閱後沒有任何資料回來（權限被拒或這個合約沒在推）'));
+
+  if(!alive()) return { items, bars:[], aborted:true };   // 已切換主機，不要再用舊商品去查
+
+  const th=Date.now(); delete LIVE.hist['hd.omk'];
+  dq2.QryHistoryData(JSON.stringify({s:'hd',c:'omk',d:{s:main.sym,k:1,bars:240}}));
+  for(let i=0;i<TH.histWait/100 && !LIVE.hist['hd.omk'];i++) await sleep(100);
+  let bars=[];
+  if(!LIVE.hist['hd.omk']) items.push(st('fail','N7 K棒自洽',(TH.histWait/1000)+'s 內沒回應（dispatcher WS 或 go-fiber-hd 有問題）',Date.now()-th));
+  else{
+    const H=LIVE.hist['hd.omk'], hd=decHD(H.bytes), hms=H.at-th; bars=hd.omks;
+    if(!bars.length){
+      items.push(st(hd.code===-23||hd.code===-24?'skip':'warn','N7 K棒自洽',
+        main.sym+'　沒有K棒（code='+hd.code+' '+(hd.msg||'')+(hd.code===-23||hd.code===-24?'，非交易時段':'')+'）',hms));
+    } else {
+      const bad=bars.filter(b=>!(b.l<=b.o&&b.o<=b.h)||!(b.l<=b.c&&b.c<=b.h)||b.l<=0||b.v<0);
+      const md=dt=>String(dt).slice(4,6)+'/'+String(dt).slice(6,8);
+      const hm=dt=>String(dt).slice(8,10)+':'+String(dt).slice(10,12);
+      items.push(st(bad.length?'fail':'ok','N7 K棒自洽',
+        main.sym+'　最近 '+bars.length+' 根 1分K · '+md(bars[0].dt)+' '+hm(bars[0].dt)+'–'+md(bars.at(-1).dt)+' '+hm(bars.at(-1).dt)+
+        '　'+(bad.length?bad.length+' 根 OHLC 矛盾：'+bad.slice(0,5).map(b=>hm(b.dt)).join(','):'OHLC 全部通過'),hms));
+    }
+  }
+
+  if(!alive()) return { items, bars, aborted:true };
+  const sq = async (types,kw)=>{ LIVE.search=null;
+    dq2.setOnSearchContractFunc(b=>{ LIVE.search={at:Date.now(),bytes:b instanceof Uint8Array?b:new Uint8Array(b)}; });
+    const t0=Date.now(); dq2.SearchContract(types,kw,'chk'+Math.random().toString(36).slice(2,7));
+    for(let i=0;i<60 && !LIVE.search;i++) await sleep(100);
+    if(!LIVE.search) return {n:-1, ms:Date.now()-t0};
+    return { n:decQuote2(LIVE.search.bytes).searchs.length, ms:LIVE.search.at-t0 }; };
+  const kw = main.sym.split('.')[3] || 'TXF';           // 用第一個預設商品的品種當關鍵字
+  const ty = main.sym.split('.')[1] || 'F';
+  const r1 = await sq([ty],kw);
+  items.push(st(r1.n>0?'ok':(r1.n<0?'fail':'warn'),'N8 商品查詢',
+    'type='+ty+' 關鍵字='+kw+' → '+(r1.n<0?'逾時':r1.n+' 筆')+'（'+r1.ms+'ms）'));
+
+  // X4 只訂 dq2.info.F/F2/O，證券走 SS2 不歸這裡管
+  if(!alive()) return { items, bars, aborted:true };
+  const infoSubj = 'dq2.info.' + main.sym.split('.').slice(1,4).join('.');   // I.F.TWF.TXF.202608 → dq2.info.F.TWF.TXF
+  const ti=Date.now(); delete LIVE.info[infoSubj];
+  dq2.SubCommodity(infoSubj);
+  for(let i=0;i<50 && !LIVE.info[infoSubj];i++) await sleep(100);
+  const txt=LIVE.info[infoSubj]?.text;
+  if(!txt) items.push(st('fail','N9 商品基本資料',infoSubj+'　5 秒內沒回應或內容為空',Date.now()-ti));
+  else{
+    let n=null; try{ const j=JSON.parse(txt); if(j&&typeof j==='object') n=Object.keys(j).length; }catch{}
+    items.push(st('ok','N9 商品基本資料',infoSubj+'　'+txt.length+' 字'+(n?'／'+n+' 個欄位':''),Date.now()-ti));
+  }
+
+  // N10 分時明細回補（hd.tbl）。X4 的明細初始查詢固定帶 n:1，所以兩種都打：
+  // 不帶 n 有資料、帶 n:1 卻 -23 → 伺服器沒有這商品的交易時段，回補會整批被拒（客戶端看到只剩即時 tick）
+  if(!alive()) return { items, bars, aborted:true };
+  const askTbl = async (sym,withN) => {
+    delete LIVE.hist['hd.tbl']; const t=Date.now();
+    dq2.QryHistoryData(JSON.stringify({s:'hd',c:'tbl',d:withN?{s:sym,bars:50,n:1}:{s:sym,bars:50}}));
+    for(let i=0;i<TH.histWait/100 && !LIVE.hist['hd.tbl'];i++) await sleep(100);
+    if(!LIVE.hist['hd.tbl']) return {to:true,ms:Date.now()-t};
+    const hd=decHD(LIVE.hist['hd.tbl'].bytes);
+    return {code:hd.code,msg:hd.msg,n:hd.tbls.length,ms:Date.now()-t};
+  };
+  // 判定商品之外，若這群的預設商品有證券就一起測（回補被拒目前只發生在證券）
+  const tblSyms=[main.sym, ...rows.filter(r=>r.fixed&&/^I\.S\./.test(r.sym)).map(r=>r.sym)]
+                  .filter((x,i,a)=>a.indexOf(x)===i).slice(0,2);
+  for(const sym of tblSyms){
+    if(!alive()) return { items, bars, aborted:true };
+    const plain=await askTbl(sym,false), byDay=await askTbl(sym,true);
+    const nm='N10 分時明細回補'+(tblSyms.length>1?'（'+sym.split('.')[1]+'）':'');
+    const ms=plain.ms+byDay.ms;
+    const closed=c=>c===-23||c===-24||c===-25||c===-3;
+    if(plain.to||byDay.to) items.push(st('fail',nm,sym+'　'+(TH.histWait/1000)+'s 內沒回應（dispatcher 或 go-fiber-hd 有問題）',ms));
+    else if(plain.n>0 && byDay.code===-23)
+      items.push(st('fail',nm,sym+'　當日回補被拒：不帶 n 拿得到 '+plain.n+' 筆，帶 n:1 卻回 -23 '+(byDay.msg||'')+
+        '　→ 伺服器缺這個商品的交易時段，X4 的明細會整批回補不到',ms));
+    else if(byDay.n>0) items.push(st('ok',nm,sym+'　當日 '+byDay.n+' 筆',ms));
+    else if(plain.n>0) items.push(st('warn',nm,sym+'　當日沒有（code='+byDay.code+' '+(byDay.msg||'')+'），但往回撈得到 '+plain.n+' 筆',ms));
+    else items.push(st(closed(plain.code)?'skip':'warn',nm,
+      sym+'　沒有明細（code='+plain.code+' '+(plain.msg||'')+(closed(plain.code)?'，非交易時段':'')+'）',ms));
+  }
+
+  if(LIVE.msgs.length) items.push(st('info','SDK 訊息（僅供參考，不列入判定）',LIVE.msgs.slice(-4).join(' | ')));
+  return { items, bars };
+}
+
+async function runAll(gkey,cred,alive=()=>true){
+  const g=GROUPS[gkey], out={name:g.name,host:g.host,cats:[],at:new Date()};
+  const t0=Date.now();
+  const a=await runSDK(g,gkey,cred,alive);
+  if(a.aborted||!alive()) return null;
+  out.cats.push({key:'sdk',name:'連線與報價（官方 SDK）',items:a.items,bars:a.bars});
+  for(const c of out.cats) c.status=worst(c.items);
+  out.status=worst(out.cats.flatMap(c=>c.items)); out.ms=Date.now()-t0;
+  return out;
+}
+/* ---------- UI ---------- */
+const $=s=>document.querySelector(s);
+// 密碼只留這個分頁；uid 留在裝置上，下次不用再打
+const CRED={get(){try{return JSON.parse(sessionStorage.getItem('dq2mon')||'null')}catch{return null}},
+            set(v){try{sessionStorage.setItem('dq2mon',JSON.stringify(v))}catch{}
+                   try{if(v.uid)localStorage.setItem('dq2mon.uid',v.uid)}catch{}},
+            ok(c){return !!(c&&c.uid&&c.pass)},
+            uid(){try{return CRED.get()?.uid||localStorage.getItem('dq2mon.uid')||''}catch{return ''}}};
+const selectedConnection = ()=>{try{return localStorage.getItem(SELECTED_CONN_KEY)||''}catch{return ''}};
+let gkey=GROUPS[selectedConnection()]?selectedConnection():Object.keys(GROUPS)[0];
+let editingConnectionId=null;
+let runSeq=0;   // 世代序號：切主機或重跑時 +1，前一輪的結果一律作廢（否則舊群組的商品會蓋掉畫面）
+$('#ver').textContent = VER;
+$('#sdkver').textContent = typeof dq2wasmapilib!=='undefined' ? 'SDK dq2apilib 已載入' : 'SDK 未載入（缺 dq2apilib.js）';
+function rebuildGroups(){ GROUPS=Object.assign({},BUILTIN_GROUPS,...CONNECTIONS.rows.map(x=>({[x.id]:x}))); }
+function renderGroupButtons(){
+  $('#gsel').innerHTML=Object.entries(GROUPS).map(([k,g])=>
+    `<button data-g="${esc(k)}" aria-pressed="${k===gkey}" title="${esc(g.host)}">${esc(g.name)}</button>`).join('');
+}
+function selectGroup(k,runCheck=true){
+  if(!GROUPS[k]) return;
+  if(k!==gkey){ liveTeardown(); clearLookup(); }   // 換主機：連線、加訂閱、查詢結果全部歸零
+  gkey=k; try{localStorage.setItem(SELECTED_CONN_KEY,k)}catch{}
+  renderGroupButtons(); renderConnectionList();
+  if(runCheck) run();
+}
+function resetConnectionForm(){
+  editingConnectionId=null; $('#connform').reset(); $('#connerr').hidden=true;
+  $('#conntitle').textContent='新增連線'; $('#connsave').textContent='儲存並選用';
+}
+function renderConnectionList(){
+  const rows=Object.entries(GROUPS);
+  $('#conncount').textContent=rows.length+' 條';
+  $('#connlist').innerHTML=rows.map(([id,g])=>{
+    const custom=!BUILTIN_GROUPS[id];
+    return `<div class="conn-row"><div><div class="conn-name"><span>${esc(g.name)}</span>`+
+      `${id===gkey?'<span class="conn-tag current">使用中</span>':custom?'<span class="conn-tag">自訂</span>':'<span class="conn-tag">內建</span>'}`+
+      `</div><div class="conn-host">${esc(g.host)} · ${(g.watch||[]).length} 個預設商品</div></div>`+
+      `<div class="conn-actions">${custom?`<button type="button" data-conn-edit="${esc(id)}" title="編輯 ${esc(g.name)}" aria-label="編輯 ${esc(g.name)}">✎</button>`+
+      `<button type="button" class="danger" data-conn-delete="${esc(id)}" title="刪除 ${esc(g.name)}" aria-label="刪除 ${esc(g.name)}">×</button>`:''}</div></div>`;
+  }).join('');
+}
+function editConnection(id){
+  const row=CONNECTIONS.rows.find(x=>x.id===id); if(!row)return;
+  editingConnectionId=id; $('#cname').value=row.name; $('#chost').value=row.host; $('#cwatch').value=row.watch.join('\n');
+  $('#connerr').hidden=true; $('#conntitle').textContent='編輯連線'; $('#connsave').textContent='更新並選用';
+  $('#cname').focus();
+}
+function deleteConnection(id){
+  const row=CONNECTIONS.rows.find(x=>x.id===id); if(!row)return;
+  if(!confirm(`刪除自訂連線「${row.name}」？`)) return;
+  try{ CONNECTIONS.save(CONNECTIONS.rows.filter(x=>x.id!==id)); }
+  catch{ const e=$('#connerr');e.textContent='瀏覽器無法儲存變更，請檢查站點儲存權限';e.hidden=false;return; }
+  try{localStorage.removeItem('dq2mon.watch.'+id)}catch{}
+  if(gkey===id){ liveTeardown(); clearLookup(); gkey=Object.keys(BUILTIN_GROUPS)[0]; }
+  rebuildGroups(); try{localStorage.setItem(SELECTED_CONN_KEY,gkey)}catch{}
+  resetConnectionForm(); renderGroupButtons(); renderConnectionList(); run();
+}
+renderGroupButtons();
+$('#gsel').onclick=e=>{const k=e.target.closest('[data-g]')?.dataset.g; if(k)selectGroup(k);};
+$('#connections').onclick=()=>{resetConnectionForm();renderConnectionList();$('#connbox').showModal();$('#cname').focus();};
+$('#connclose').onclick=()=>$('#connbox').close();
+$('#connreset').onclick=()=>{resetConnectionForm();$('#cname').focus();};
+$('#connlist').onclick=e=>{
+  const edit=e.target.closest('[data-conn-edit]'), del=e.target.closest('[data-conn-delete]');
+  if(edit)editConnection(edit.dataset.connEdit); else if(del)deleteConnection(del.dataset.connDelete);
+};
+$('#connform').onsubmit=e=>{
+  e.preventDefault(); const err=$('#connerr');
+  try{
+    const name=$('#cname').value.trim(); if(!name)throw new Error('請填顯示名稱');
+    if(name.length>30)throw new Error('顯示名稱最多 30 個字');
+    if(!editingConnectionId && CONNECTIONS.rows.length>=30)throw new Error('自訂連線最多 30 條');
+    const host=normalizeHost($('#chost').value), watch=normalizeWatch($('#cwatch').value);
+    const id=editingConnectionId||`custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,7)}`;
+    const next={id,name,host,watch};
+    const rows=editingConnectionId?CONNECTIONS.rows.map(x=>x.id===id?next:x):[...CONNECTIONS.rows,next];
+    CONNECTIONS.save(rows); liveTeardown(); clearLookup(); rebuildGroups(); gkey=id;
+    try{localStorage.setItem(SELECTED_CONN_KEY,id)}catch{}
+    renderGroupButtons(); renderConnectionList(); resetConnectionForm(); $('#connbox').close(); run();
+  }catch(ex){err.textContent=ex.message||'連線設定無法儲存';err.hidden=false;}
+};
+$('#login').onclick=()=>{const u=CRED.uid();$('#u').value=u;$('#p').value='';$('#dlgerr').hidden=true;$('#dlg').showModal();
+  (u?$('#p'):$('#u')).focus();};
+$('#cancel').onclick=()=>$('#dlg').close();
+$('#ok').onclick=()=>{const c={uid:$('#u').value.trim(),pass:$('#p').value};
+  if(!CRED.ok(c)){ const e=$('#dlgerr'); e.textContent=!c.uid?'請填 uid':'請填密碼'; e.hidden=false;
+                   (!c.uid?$('#u'):$('#p')).focus(); return; }
+  $('#dlgerr').hidden=true; CRED.set(c); $('#dlg').close(); run();};
+$('#run').onclick=()=>run();
+$('#copy').onclick=()=>{navigator.clipboard?.writeText($('#diag').value);$('#copy').textContent='已複製';setTimeout(()=>$('#copy').textContent='複製',1500);};
+
+const P=s=>`<span class="pill ${s}">${s}</span>`, C=s=>`var(--${s})`;
+function sparkline(bars){
+  if(bars.length<2)return '';
+  const raw=bars.map(b=>{const s=String(b.dt);return +s.slice(8,10)*60+ +s.slice(10,12);});
+  let day=0; const xs=raw.map((v,i)=>{if(i&&v<raw[i-1])day+=1440;return v+day;});
+  const ys=bars.map(b=>b.c), lo=Math.min(...ys), hi=Math.max(...ys), rg=(hi-lo)||1;
+  const x0=xs[0], x1=xs.at(-1)||x0+1;
+  const px=i=>((xs[i]-x0)/((x1-x0)||1))*100, py=i=>34-((ys[i]-lo)/rg)*28-3;
+  let d=''; bars.forEach((b,i)=>{ const gap=i&&(xs[i]-xs[i-1])>TH.kGapWarn;
+    d+=(i===0||gap?'M':'L')+px(i).toFixed(2)+' '+py(i).toFixed(2)+' '; });
+  const hm=dt=>String(dt).slice(8,10)+':'+String(dt).slice(10,12);
+  return `<svg class="spark" viewBox="0 0 100 34" preserveAspectRatio="none">
+    <line x1="0" y1="3" x2="100" y2="3" stroke="${C('hair')}" stroke-width=".4" vector-effect="non-scaling-stroke"/>
+    <line x1="0" y1="31" x2="100" y2="31" stroke="${C('hair')}" stroke-width=".4" vector-effect="non-scaling-stroke"/>
+    <path d="${d}" fill="none" stroke="${C('accent')}" stroke-width=".9" vector-effect="non-scaling-stroke"/></svg>
+    <div class="ms">高 ${hi} / 低 ${lo}　${hm(bars[0].dt)} – ${hm(bars.at(-1).dt)}　斷點留白</div>`;
+}
+function render(r){
+  const label={ok:'正常',warn:'注意',fail:'異常',skip:'資料不足'}[r.status];
+  $('#out').innerHTML=`
+    <div class="verdict" style="border-left-color:${C(r.status)}">
+      <b>${esc(r.name)} ${label}</b>
+      <small>${esc(r.host)} · ${r.cats.map(c=>{const j=c.items.filter(i=>i.status!=='info');return `${esc(c.name.split('（')[0])} ${j.filter(i=>i.status==='ok').length}/${j.length}`}).join(' · ')} · ${(r.ms/1000).toFixed(1)}s</small>
+    </div>
+    ${r.cats.map(c=>`<details class="cat" ${c.status==='ok'?'':'open'}>
+      <summary><span class="dot" style="background:${C(c.status)}"></span>${esc(c.name)}
+        <span class="cnt">${c.items.filter(i=>i.status!=='info'&&i.status==='ok').length}/${c.items.filter(i=>i.status!=='info').length}</span></summary>
+      ${c.items.map(i=>`<div class="item"><span class="nm">${esc(i.name)}<span class="de">${esc(i.detail||'')}</span></span>
+        ${i.ms!=null?`<span class="ms">${i.ms}ms</span>`:''}${P(i.status)}</div>`).join('')}
+      ${c.bars?.length?`<div class="item" style="display:block">${sparkline(c.bars)}</div>`:''}
+    </details>`).join('')}`;
+  $('#stamp').textContent=r.at.toLocaleTimeString('zh-TW',{hour12:false});
+  document.title=`${{ok:'✓',warn:'!',fail:'✗',skip:'–'}[r.status]} DQ2 ${r.name} ${VER}`;
+  $('#diag').value=[`DQ2 連線健檢 ${VER}　${r.at.toLocaleString('zh-TW',{hour12:false})}`,
+    `群組 ${r.name} (${r.host})　結論 ${r.status}　耗時 ${(r.ms/1000).toFixed(1)}s`,
+    `SDK dq2apilib (DQ2HtmlAPI v1.0.0.37)　UA ${navigator.userAgent}`,'',
+    ...r.cats.flatMap(c=>[`[${c.name}] ${c.status}`,
+      ...c.items.map(i=>`  ${i.status.padEnd(4)} ${i.name}  ${i.detail||''}${i.ms!=null?`  (${i.ms}ms)`:''}`)])].join('\n');
+  window.__result=r;
+}
+// 即時報價表：0.5s 重畫，跳動的列閃一下
+let livePrev=new Map(), liveSig='';
+function paintLive(){
+  if(document.hidden) return;                       // 背景分頁不重畫
+  const tb=$('#live tbody'), rows=(typeof liveRows==='function'&&LIVE.inst)?liveRows():[];
+  // 沒變化就不重建 tbody（這頁最貴的固定成本）
+  const now=LIVE.beat?serverNowMs(LIVE.beat):clientWallMs();
+  const sig=rows.map(r=>r.q1+'|'+r.time+'|'+r.price+'|'+r.dp+'|'+r.vol+'|'+r.totvol+'|'+
+    (r.time&&LIVE.beat?now-wallMs(r.date,r.time)>60000:true)).join(';');
+  if(sig===liveSig && rows.length) return;
+  liveSig=sig;
+  $('#live').hidden = rows.length===0;
+  if(!rows.length){ tb.innerHTML=''; return; }
+  tb.innerHTML=rows.map(r=>{
+    let age=null;
+    if(r.time && LIVE.beat){ age=(serverNowMs(LIVE.beat)-wallMs(r.date,r.time))/1000; if(age<0&&age>-5)age=0; }
+    const hit=livePrev.get(r.q1)!==undefined && livePrev.get(r.q1)!==r.ticks;
+    livePrev.set(r.q1,r.ticks);
+    const stale = age===null || age>60 ? ' class="stale"' : '';
+    return `<tr class="${hit?'hit':''}"><td>${esc(r.sym)}</td>`+
+      `<td${stale}>${r.time?hhmmss(r.time):(r.snapTime?'<span class=dim>~'+hhmmss(r.snapTime)+'</span>':'—')}</td>`+
+      `<td>${r.price===undefined?'—':r.price.toFixed(r.dp||0)}</td>`+
+      `<td>${num(r.totvol)}</td><td>${num(r.vol)}</td>`+
+      `<td class="rm">${r.fixed?'':`<span data-rm="${esc(r.q1)}" title="移除（預設商品不可移除）">✕</span>`}</td></tr>`;
+  }).join('');
+}
+setInterval(paintLive,500);
+
+// 自己加的商品記在這台裝置，每群一份（預設商品不入列）
+const WATCH={ k:g=>'dq2mon.watch.'+g,
+  get(g){ try{ return JSON.parse(localStorage.getItem(WATCH.k(g))||'[]') }catch{ return [] } },
+  set(g,a){ try{ localStorage.setItem(WATCH.k(g),JSON.stringify(a)) }catch{} },
+  add(g,s){ const a=WATCH.get(g); if(!a.includes(s)){ a.push(s); WATCH.set(g,a); } },
+  del(g,s){ WATCH.set(g, WATCH.get(g).filter(x=>x!==s)); } };
+
+async function addWatch(sym){
+  if(!LIVE.inst) return;
+  const r0 = await resolveSub(LIVE.inst, sym.replace(/\.\d$/,''));
+  const q1 = r0.sym+'.1';
+  const ex=LIVE.rows.get(q1);
+  if(ex){ if(!ex.fixed) WATCH.add(LIVE.gkey,sym); return; }   // 已在表上；預設商品不記
+  const row = { want:sym, sym:r0.sym, q1, note:r0.note, ticks:0, fixed:false,
+                price:undefined, vol:undefined, totvol:undefined, date:0, time:0, at:0, rc:LIVE.inst.SubQuote(q1) };
+  LIVE.rows.set(q1,row); LIVE.rows.set(r0.sym,row); WATCH.add(LIVE.gkey,sym); paintLive();
+}
+function removeWatch(q1){
+  const row = LIVE.rows.get(q1);
+  if(!row || row.fixed) return;                 // 預設商品不可移除
+  try{ LIVE.inst.UnsubQuote(q1); }catch{}
+  LIVE.rows.delete(q1); LIVE.rows.delete(row.sym); WATCH.del(LIVE.gkey,row.want); paintLive();
+}
+
+// SearchContract 的回應走 setOnSearchContractFunc，不是 history callback
+async function doSearch(){
+  const kw=$('#skw').value.trim(), types=$('#stype').value.split(',');
+  if(!LIVE.inst){ sbox('<div class=msg>還沒連線，先按「開始檢查」</div>'); return; }
+  if(!kw) return;
+  sbox('<div class=msg>查詢中…</div>');
+  LIVE.search=null;
+  LIVE.inst.setOnSearchContractFunc(b=>{ LIVE.search={at:Date.now(),bytes:b instanceof Uint8Array?b:new Uint8Array(b)}; });
+  const t=Date.now();
+  LIVE.inst.SearchContract(types, kw, 'mon'+Math.random().toString(36).slice(2,7));
+  for(let i=0;i<60 && !LIVE.search;i++) await sleep(100);
+  if(!LIVE.search){ sbox('<div class=msg>6 秒內沒回應</div>'); return; }
+  const q=decQuote2(LIVE.search.bytes), ms=LIVE.search.at-t;
+  if(!q.searchs.length){ sbox(`<div class=msg>找不到「${esc(kw)}」（type=${esc(types.join(','))}，${ms}ms）</div>`); return; }
+  const capped=q.searchs.length>=100?'（已達伺服器 Search.MaxSize=100 上限，請縮小關鍵字）':'';
+  sbox(`<div class=msg>${q.searchs.length} 筆 · ${ms}ms${capped} · 按 ＋ 加進報價表</div><div class=slist>`+
+    q.searchs.map(x=>`<div class=hit><code>${esc(x.symbol)}</code><b>${esc(x.name||'')}</b>`+
+      `<button class=add data-add="${esc(x.symbol)}" title="加入報價表（記在這台裝置）">＋</button></div>`).join('')+'</div>');
+}
+// 查詢結果只用來加商品，不連線圖
+function sbox(html){
+  const b=$('#sbox');
+  b.innerHTML='<div class=shead><b>商品查詢</b><span class=grow></span><button data-sclose>關閉</button></div>'+html;
+  if(!b.open) b.showModal();
+}
+function clearLookup(){ $('#skw').value=''; if($('#sbox').open)$('#sbox').close(); $('#sbox').innerHTML='';
+  $('#kbox').hidden=true; $('#kbox').innerHTML=''; }
+$('#sgo').onclick=doSearch;
+$('#skw').onkeydown=e=>{ if(e.key==='Enter') doSearch(); };
+$('#sbox').onclick=e=>{
+  if(e.target.closest('[data-sclose]')){ $('#sbox').close(); return; }
+  const a=e.target.closest('[data-add]');
+  if(!a) return;
+  addWatch(a.dataset.add);
+  a.closest('.hit').classList.add('in'); a.outerHTML='<span class=done>已加入</span>';
+};
+
+// 點某一列 → 查最後 240 根 1 分K
+$('#live').onclick = e => {
+  const x=e.target.closest('[data-rm]');
+  if(x){ e.stopPropagation(); removeWatch(x.dataset.rm); return; }
+  const tr=e.target.closest('tbody tr'); if(!tr) return;
+  showK(tr.firstElementChild.textContent.trim());
+};
+async function showK(sym){
+  if(!LIVE.inst) return;
+  const box=$('#kbox'); box.hidden=false; box.scrollIntoView({block:'nearest'});
+  box.innerHTML=`<h3>${esc(sym)}</h3><div class=meta>查詢最後 240 根 1 分K…</div>`;
+  delete LIVE.hist['hd.omk'];
+  LIVE.inst.QryHistoryData(JSON.stringify({s:'hd',c:'omk',d:{s:sym,k:1,bars:240}}));
+  let H=null; for(let i=0;i<120&&!H;i++){ await sleep(100); H=LIVE.hist['hd.omk']; }
+  if(!H){ box.innerHTML=`<h3>${esc(sym)}</h3><div class=meta>12 秒內沒回應</div>`; return; }
+  const hd=decHD(H.bytes), bars=hd.omks;
+  if(!bars.length){ box.innerHTML=`<h3>${esc(sym)}</h3><div class=meta>沒有資料（code=${hd.code} ${esc(hd.msg||'')}）</div>`; return; }
+  const hm=dt=>String(dt).slice(8,10)+':'+String(dt).slice(10,12);
+  const md=dt=>String(dt).slice(4,6)+'/'+String(dt).slice(6,8);
+  const ys=bars.map(b=>b.c), lo=Math.min(...ys), hi=Math.max(...ys), rg=(hi-lo)||1;
+  const mins=dt=>{const t=String(dt); return +t.slice(8,10)*60 + +t.slice(10,12);};
+  const xs=bars.map(b=>mins(b.dt)); let acc=0;
+  const xa=xs.map((v,i)=>{ if(i&&v<xs[i-1]) acc+=1440; return v+acc; });   // 跨午夜要接下去
+  const x0=xa[0], x1=xa.at(-1)||x0+1;
+  const px=i=>((xa[i]-x0)/((x1-x0)||1))*100, py=i=>110-((ys[i]-lo)/rg)*100-5;
+  let d=''; bars.forEach((b,i)=>{ const gap=i&&(xa[i]-xa[i-1])>TH.kGapWarn; d+=(i===0||gap?'M':'L')+px(i).toFixed(2)+' '+py(i).toFixed(2)+' '; });
+  box.innerHTML=`<button onclick="document.querySelector('#kbox').hidden=true">關閉</button>
+    <h3>${esc(sym)}</h3>
+    <div class=meta>最後 ${bars.length} 根 1 分K · ${md(bars[0].dt)} ${hm(bars[0].dt)} – ${md(bars.at(-1).dt)} ${hm(bars.at(-1).dt)}</div>
+    <svg viewBox="0 0 100 120" preserveAspectRatio="none">
+      <line x1=0 y1=5 x2=100 y2=5 stroke="${C('hair')}" stroke-width=.4 vector-effect="non-scaling-stroke"/>
+      <line x1=0 y1=110 x2=100 y2=110 stroke="${C('hair')}" stroke-width=.4 vector-effect="non-scaling-stroke"/>
+      <path d="${d}" fill=none stroke="${C('accent')}" stroke-width=1 vector-effect="non-scaling-stroke"/>
+          <line id="kx" x1=0 y1=0 x2=0 y2=120 stroke="${C('muted')}" stroke-width=.6 vector-effect="non-scaling-stroke" style="display:none"/>
+      <circle id="kdot" r=2 fill="${C('accent')}" style="display:none"/></svg>
+    <div id=kread>高 ${num(hi)}　低 ${num(lo)}　收 ${num(ys.at(-1))}　斷點留白</div>`;
+
+  {
+    const svg=box.querySelector('svg'), kx=box.querySelector('#kx'), dot=box.querySelector('#kdot'), read=box.querySelector('#kread');
+    const summary=read.innerHTML;
+    const pick=cx=>{ const r=svg.getBoundingClientRect();
+      const pct=Math.max(0,Math.min(100,(cx-r.left)/r.width*100));
+      let best=0,bd=1e9; for(let i=0;i<bars.length;i++){const dd=Math.abs(px(i)-pct); if(dd<bd){bd=dd;best=i;}} return best; };
+    const show=i=>{ const b=bars[i];
+      kx.setAttribute('x1',px(i)); kx.setAttribute('x2',px(i)); kx.style.display='';
+      dot.setAttribute('cx',px(i)); dot.setAttribute('cy',py(i)); dot.style.display='';
+      read.innerHTML=`<b>${md(b.dt)} ${hm(b.dt)}</b>　開 ${num(b.o)}　高 ${num(b.h)}　低 ${num(b.l)}　收 <b>${num(b.c)}</b>　量 ${num(b.v)}`; };
+    const clr=()=>{ kx.style.display='none'; dot.style.display='none'; read.innerHTML=summary; };
+    svg.addEventListener('pointermove',e=>{e.preventDefault();show(pick(e.clientX));});
+    svg.addEventListener('pointerdown',e=>{e.preventDefault();show(pick(e.clientX));});
+    svg.addEventListener('pointerleave',clr);
+    svg.addEventListener('pointercancel',clr);
+  }
+}
+
+async function run(){
+  const my=++runSeq;
+  const c=CRED.get();
+  if(!CRED.ok(c)){ $('#out').innerHTML=`<div class="verdict"><b>先按「帳密」登入</b><small>${c?'uid 或密碼是空的，沒有送出連線':'用你自己的 DQ2 帳號；報價與歷史都要認證'}</small></div>`; return; }
+  $('#run').disabled=true; $('#run').textContent='檢查中…'; window.__result=null;
+  $('#foot').textContent=`帳號 ${c.uid}　全程唯讀：只訂閱與查詢，不發任何業務訊息`;
+  try{ const r=await runAll(gkey,c,()=>my===runSeq);
+       if(my!==runSeq) return;
+       if(r) render(r); }
+  catch(e){ $('#out').innerHTML=`<div class="verdict" style="border-left-color:${C('fail')}"><b>檢查失敗</b><small>${esc(e.message)}</small></div>`;
+    window.__result={status:'fail',error:e.message}; }
+  finally{ if(my===runSeq){ $('#run').disabled=false; $('#run').textContent='開始檢查'; } }
+}
+if(CRED.get()) run();
+</script>
+</body>
+</html>

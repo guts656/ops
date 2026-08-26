@@ -4,6 +4,7 @@ import { resolveAlert } from '../data/alerts'
 import { isHostInMaintenance } from '../data/hosts'
 import { ingestAlert } from './alertIngestionService'
 import { shanghaiTime } from '../utils/time'
+import { registerPlatformTask, trackPlatformTaskRun } from './platformRuntime.ts'
 
 const DEFAULT_CHECK_INTERVAL_SECONDS = 60
 const DEFAULT_OFFLINE_THRESHOLD_MINUTES = 5
@@ -135,12 +136,15 @@ export async function evaluateHostOfflineWatchdog(now = new Date(), options: { h
 }
 
 export function startHostOfflineWatchdog() {
-  if (!enabled()) return undefined
+  const taskEnabled = enabled()
+  const intervalMs = checkIntervalMs()
+  registerPlatformTask({ key: 'host-offline', name: '主机离线监控', category: 'monitor', intervalMs, enabled: taskEnabled })
+  if (!taskEnabled) return undefined
   if (watchdogTimer) return watchdogTimer
   const run = () => {
-    evaluateHostOfflineWatchdog().catch((error) => console.error('Host offline watchdog failed:', error))
+    trackPlatformTaskRun('host-offline', evaluateHostOfflineWatchdog).catch((error) => console.error('Host offline watchdog failed:', error))
   }
-  watchdogTimer = setInterval(run, checkIntervalMs())
+  watchdogTimer = setInterval(run, intervalMs)
   watchdogTimer.unref?.()
   run()
   return watchdogTimer

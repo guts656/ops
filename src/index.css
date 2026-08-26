@@ -219,6 +219,36 @@ body {
   flex: 1;
   overflow: auto;
   padding-right: 8px;
+  min-height: 420px;
+  max-height: 560px;
+}
+
+.ai-chat-layout {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+  gap: 16px;
+  min-height: 540px;
+}
+
+.ai-session-list {
+  border-right: 1px solid rgba(148, 163, 184, 0.2);
+  padding-right: 12px;
+}
+
+.ai-session-list .ant-list-item {
+  cursor: pointer;
+  padding: 10px;
+  border-radius: 6px;
+}
+
+.ai-session-list .ant-list-item.active {
+  background: rgba(22, 119, 255, 0.18);
+}
+
+.ai-chat-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .chat-item.user {
@@ -234,6 +264,29 @@ body {
 
 .chat-item.user .chat-bubble {
   background: rgba(22, 119, 255, 0.22);
+}
+
+@media (max-width: 768px) {
+  .ai-chat-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .ai-session-list {
+    max-height: 160px;
+    overflow: auto;
+    border-right: 0;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+    padding-right: 0;
+    padding-bottom: 12px;
+  }
+}
+
+.platform-operations-header {
+  border-left: 4px solid #1677ff;
+}
+
+.platform-operations-header .ant-typography {
+  letter-spacing: 0;
 }
 
 .log-filter-grid,
@@ -627,7 +680,7 @@ body {
 }
 
 .internal-system-page {
-  height: calc(100vh - 280px);
+  height: calc(100vh - 220px);
   min-height: 560px;
 }
 
@@ -635,8 +688,12 @@ body {
   width: 100%;
   height: 100%;
   border: 1px solid #27304f;
-  border-radius: 12px;
-  background: #141a33;
+  border-radius: 8px;
+  background: #0a0e27;
+}
+
+.dq2-health-toolbar {
+  border-left: 4px solid #1677ff;
 }
 
 .user-chip {
@@ -844,10 +901,35 @@ body {
   letter-spacing: 0.22em;
 }
 
+.static-topology-viewport {
+  overflow: auto;
+  border-radius: 8px;
+}
+
+.service-topology-current-row > td {
+  background: rgba(22, 119, 255, 0.12) !important;
+}
+
+.free-topology-canvas {
+  position: relative;
+  min-width: 980px;
+  min-height: 560px;
+  border: 1px solid rgba(97, 218, 251, 0.26);
+  border-radius: 8px;
+  background:
+    linear-gradient(rgba(97, 218, 251, 0.055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(97, 218, 251, 0.055) 1px, transparent 1px),
+    radial-gradient(circle at 20% 18%, rgba(97, 218, 251, 0.16), transparent 28%),
+    radial-gradient(circle at 82% 72%, rgba(82, 196, 26, 0.12), transparent 30%),
+    #071021;
+  background-size: 28px 28px, 28px 28px, auto, auto, auto;
+  box-shadow: inset 0 0 70px rgba(0, 0, 0, 0.28);
+}
+
 .static-topology-canvas {
   position: relative;
-  height: 560px;
-  overflow: hidden;
+  min-width: 980px;
+  min-height: 560px;
   border: 1px solid rgba(97, 218, 251, 0.26);
   border-radius: 18px;
   background:
@@ -866,6 +948,115 @@ body {
   width: 100%;
   height: 100%;
   pointer-events: none;
+}
+
+.free-topology-canvas .static-topology-lines {
+  pointer-events: auto;
+}
+
+.free-canvas-arrow {
+  cursor: grab;
+}
+
+.free-canvas-arrow.active line {
+  filter: drop-shadow(0 0 8px rgba(97, 218, 251, 0.72));
+}
+
+.free-canvas-endpoint {
+  pointer-events: auto;
+  cursor: crosshair;
+  fill: #071021;
+  stroke: #61dafb;
+  stroke-width: 3;
+}
+
+.free-canvas-endpoint.attached {
+  fill: #52c41a;
+  stroke: #d9f7be;
+}
+
+.free-canvas-arrow-label-input {
+  position: absolute;
+  z-index: 2;
+  width: 100px;
+  padding: 3px 6px;
+  color: #c8f5ff;
+  text-align: center;
+  background: rgba(7, 16, 33, 0.88);
+  border: 1px solid rgba(97, 218, 251, 0.42);
+  border-radius: 6px;
+  outline: none;
+}
+
+.free-canvas-item {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  padding: 10px;
+  color: #edf7ff;
+  border: 1px solid rgba(97, 218, 251, 0.42);
+  border-radius: 8px;
+  cursor: grab;
+  font-weight: 700;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.free-canvas-item-text {
+  z-index: 2;
+  justify-content: start;
+  color: #dbe7ff;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.free-canvas-text-wrapper {
+  position: absolute;
+  z-index: 2;
+  padding: 0;
+  overflow: hidden;
+  cursor: grab;
+}
+
+.free-canvas-text-editor {
+  width: 100%;
+  height: 100%;
+  padding: 8px;
+  color: inherit;
+  background: transparent;
+  overflow: hidden;
+  border: 0;
+  resize: none;
+  outline: none;
+  font: inherit;
+}
+
+.free-canvas-text-wrapper:active {
+  cursor: grabbing;
+}
+
+.free-canvas-item:hover,
+.free-canvas-item.active {
+  border-color: #61dafb;
+  box-shadow: 0 22px 54px rgba(97, 218, 251, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.free-canvas-item-text {
+  border-color: transparent !important;
+  background: transparent !important;
+}
+
+.free-canvas-item-text:hover,
+.free-canvas-item-text.active,
+.free-canvas-text-wrapper:hover,
+.free-canvas-text-wrapper.active {
+  border-width: 1px;
+  box-shadow: none;
+  outline: none;
+}
+
+.free-canvas-text-wrapper.active {
+  border-color: rgba(97, 218, 251, 0.42) !important;
 }
 
 .static-topology-edge-label {
@@ -893,6 +1084,15 @@ body {
   transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
 }
 
+.service-topology-canvas .static-topology-node {
+  cursor: grab;
+  user-select: none;
+}
+
+.service-topology-canvas .static-topology-node:active {
+  cursor: grabbing;
+}
+
 .static-topology-node:hover,
 .static-topology-node.active,
 .static-topology-node.linking {
@@ -909,12 +1109,24 @@ body {
   border-color: rgba(82, 196, 26, 0.52);
 }
 
+.static-topology-node-host {
+  border-color: rgba(47, 84, 235, 0.54);
+}
+
 .static-topology-node-database {
   border-color: rgba(255, 122, 69, 0.58);
 }
 
 .static-topology-node-middleware {
   border-color: rgba(250, 173, 20, 0.58);
+}
+
+.static-topology-node-agent {
+  border-color: rgba(19, 194, 194, 0.58);
+}
+
+.static-topology-node-container {
+  border-color: rgba(235, 47, 150, 0.58);
 }
 
 .static-topology-node-note {

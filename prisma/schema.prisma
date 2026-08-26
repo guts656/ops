@@ -19,8 +19,70 @@ model User {
   createdAt         DateTime         @default(now()) @map("created_at")
   updatedAt         DateTime         @updatedAt @map("updated_at")
   customPermissions UserPermission[]
+  aiSessions        AiSession[]
 
   @@map("users")
+}
+
+model AiSession {
+  id           String       @id @default(cuid())
+  userId       String       @map("user_id")
+  title        String
+  provider     String
+  model        String
+  status       String       @default("active")
+  contextType  String?      @map("context_type")
+  contextId    String?      @map("context_id")
+  nextSequence Int          @default(0) @map("next_sequence")
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages     AiMessage[]
+  toolCalls    AiToolCall[]
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+
+  @@index([userId, updatedAt])
+  @@index([userId, status, updatedAt])
+  @@map("ai_sessions")
+}
+
+model AiMessage {
+  id               String       @id @default(cuid())
+  sessionId        String       @map("session_id")
+  sequence         Int
+  role             String
+  content          String
+  promptTokens     Int?         @map("prompt_tokens")
+  completionTokens Int?         @map("completion_tokens")
+  session          AiSession    @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  toolCalls        AiToolCall[]
+  createdAt        DateTime     @default(now()) @map("created_at")
+
+  @@unique([sessionId, sequence])
+  @@index([sessionId, createdAt])
+  @@map("ai_messages")
+}
+
+model AiToolCall {
+  id             String     @id @default(cuid())
+  sessionId      String     @map("session_id")
+  messageId      String?    @map("message_id")
+  providerCallId String?    @map("provider_call_id")
+  toolName       String     @map("tool_name")
+  arguments      Json
+  result         Json?
+  status         String
+  durationMs     Int?       @map("duration_ms")
+  traceId        String?    @map("trace_id")
+  error          String?
+  session        AiSession  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  message        AiMessage? @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  startedAt      DateTime   @default(now()) @map("started_at")
+  completedAt    DateTime?  @map("completed_at")
+
+  @@index([sessionId, startedAt])
+  @@index([messageId])
+  @@index([traceId])
+  @@map("ai_tool_calls")
 }
 
 model Permission {
@@ -174,6 +236,32 @@ model Notification {
   @@index([createdAt])
   @@index([entityType, entityId])
   @@map("notifications")
+}
+
+model NotificationDelivery {
+  id              String   @id @default(cuid())
+  eventType       String   @default("monitor") @map("event_type")
+  entityType      String?  @map("entity_type")
+  entityId        String?  @map("entity_id")
+  channel         String
+  destination     String
+  status          String
+  attempt         Int      @default(1)
+  finalAttempt    Boolean  @default(true) @map("final_attempt")
+  httpStatus      Int?     @map("http_status")
+  providerCode    String?  @map("provider_code")
+  providerMessage String?  @map("provider_message")
+  errorMessage    String?  @map("error_message")
+  durationMs      Int?     @map("duration_ms")
+  contentPreview  String   @default("") @map("content_preview")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([channel, createdAt])
+  @@index([status, createdAt])
+  @@index([finalAttempt, createdAt])
+  @@index([entityType, entityId])
+  @@map("notification_deliveries")
 }
 
 model AppLog {
@@ -564,11 +652,183 @@ model Host {
   batchTargets     BatchJobTarget[]
   batchArtifacts   BatchJobArtifact[]
   cgiMonitorProbeRules CgiMonitorRule[] @relation("CgiMonitorProbeHost")
+  configBaselines ConfigBaseline[]
+  networkProbeSourceRules NetworkProbeRule[] @relation("NetworkProbeSourceHost")
   createdAt        DateTime            @default(now()) @map("created_at")
   updatedAt        DateTime            @updatedAt @map("updated_at")
 
   @@index([maintenanceEnabled, maintenanceUntil])
   @@map("hosts")
+}
+
+model InspectionTemplate {
+  id          String          @id @default(cuid())
+  name        String
+  description String          @default("")
+  enabled     Boolean         @default(true)
+  builtin     Boolean         @default(false)
+  checks      Json            @default("[]")
+  createdBy   String          @default("system") @map("created_by")
+  runs        InspectionRun[]
+  createdAt   DateTime        @default(now()) @map("created_at")
+  updatedAt   DateTime        @updatedAt @map("updated_at")
+
+  @@index([enabled])
+  @@index([builtin])
+  @@map("inspection_templates")
+}
+
+model InspectionRun {
+  id           String               @id @default(cuid())
+  templateId   String?              @map("template_id")
+  templateName String               @map("template_name")
+  status       String
+  summary      String
+  operator     String
+  startedAt    DateTime             @default(now()) @map("started_at")
+  completedAt  DateTime?            @map("completed_at")
+  template     InspectionTemplate?  @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  items        InspectionRunItem[]
+  createdAt    DateTime             @default(now()) @map("created_at")
+
+  @@index([templateId, startedAt])
+  @@index([status, startedAt])
+  @@map("inspection_runs")
+}
+
+model InspectionRunItem {
+  id        String        @id @default(cuid())
+  runId     String        @map("run_id")
+  checkKey  String        @map("check_key")
+  name      String
+  category  String
+  status    String
+  detail    String
+  evidence  Json          @default("{}")
+  sortOrder Int           @default(0) @map("sort_order")
+  run       InspectionRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  createdAt DateTime      @default(now()) @map("created_at")
+
+  @@index([runId, sortOrder])
+  @@index([status])
+  @@map("inspection_run_items")
+}
+
+model ConfigBaseline {
+  id                      String                @id @default(cuid())
+  name                    String
+  description             String                @default("")
+  enabled                 Boolean               @default(true)
+  hostId                  String                @map("host_id")
+  targetDirectory         String                @map("target_directory")
+  fileName                String                @map("file_name")
+  expectedMd5             String                @map("expected_md5")
+  expectedContentBase64   String?               @map("expected_content_base64")
+  maxFileSize             Int                   @default(1048576) @map("max_file_size")
+  intervalMinutes         Int                   @default(60) @map("interval_minutes")
+  cooldownMinutes         Int                   @default(30) @map("cooldown_minutes")
+  alertLevel              String                @default("警告") @map("alert_level")
+  lastCheckedAt           DateTime?             @map("last_checked_at")
+  lastTriggeredAt         DateTime?             @map("last_triggered_at")
+  lastStatus              String                @default("unknown") @map("last_status")
+  lastActualMd5           String?               @map("last_actual_md5")
+  lastError               String?               @map("last_error")
+  createdBy               String                @default("system") @map("created_by")
+  host                    Host                  @relation(fields: [hostId], references: [id], onDelete: Cascade)
+  checks                  ConfigBaselineCheck[]
+  createdAt               DateTime              @default(now()) @map("created_at")
+  updatedAt               DateTime              @updatedAt @map("updated_at")
+
+  @@index([enabled, lastCheckedAt])
+  @@index([hostId])
+  @@index([lastStatus])
+  @@map("config_baselines")
+}
+
+model ConfigBaselineCheck {
+  id                  String         @id @default(cuid())
+  baselineId          String         @map("baseline_id")
+  batchJobId          String?        @map("batch_job_id")
+  status              String
+  expectedMd5         String         @map("expected_md5")
+  actualMd5           String?        @map("actual_md5")
+  detail              String
+  errorMessage        String?        @map("error_message")
+  alertId             String?        @map("alert_id")
+  notificationResults String[]       @default([]) @map("notification_results")
+  startedAt           DateTime       @default(now()) @map("started_at")
+  completedAt         DateTime?      @map("completed_at")
+  baseline            ConfigBaseline @relation(fields: [baselineId], references: [id], onDelete: Cascade)
+  createdAt           DateTime       @default(now()) @map("created_at")
+
+  @@index([baselineId, startedAt])
+  @@index([status, startedAt])
+  @@index([batchJobId])
+  @@index([alertId])
+  @@map("config_baseline_checks")
+}
+
+model NetworkProbeRule {
+  id                  String                @id @default(cuid())
+  name                String
+  description         String                @default("")
+  enabled             Boolean               @default(true)
+  type                String
+  target              String
+  port                Int?
+  url                 String?
+  method              String                @default("GET")
+  keyword             String                @default("")
+  expectedStatus      Int?                  @map("expected_status")
+  expectedAddress     String?               @map("expected_address")
+  sourceHostId        String?               @map("source_host_id")
+  sourceHost          Host?                 @relation("NetworkProbeSourceHost", fields: [sourceHostId], references: [id], onDelete: SetNull)
+  timeoutMs           Int                   @default(5000) @map("timeout_ms")
+  intervalSeconds     Int                   @default(60) @map("interval_seconds")
+  failureThreshold    Int                   @default(3) @map("failure_threshold")
+  cooldownMinutes     Int                   @default(30) @map("cooldown_minutes")
+  alertLevel          String                @default("警告") @map("alert_level")
+  lastCheckedAt       DateTime?             @map("last_checked_at")
+  lastTriggeredAt     DateTime?             @map("last_triggered_at")
+  lastHealthyAt       DateTime?             @map("last_healthy_at")
+  consecutiveFailures Int                   @default(0) @map("consecutive_failures")
+  triggerCount        Int                   @default(0) @map("trigger_count")
+  lastStatus          String                @default("unknown") @map("last_status")
+  lastLatencyMs       Int?                  @map("last_latency_ms")
+  lastResolvedAddress String?               @map("last_resolved_address")
+  lastStatusCode      Int?                  @map("last_status_code")
+  lastResponseSnippet String                @default("") @map("last_response_snippet")
+  lastError           String?               @map("last_error")
+  histories           NetworkProbeHistory[]
+  createdAt           DateTime              @default(now()) @map("created_at")
+  updatedAt           DateTime              @updatedAt @map("updated_at")
+
+  @@index([enabled, lastCheckedAt])
+  @@index([type])
+  @@index([sourceHostId])
+  @@index([lastStatus])
+  @@map("network_probe_rules")
+}
+
+model NetworkProbeHistory {
+  id                  String           @id @default(cuid())
+  ruleId              String           @map("rule_id")
+  status              String
+  latencyMs           Int?             @map("latency_ms")
+  resolvedAddress     String?          @map("resolved_address")
+  statusCode          Int?             @map("status_code")
+  responseSnippet     String           @default("") @map("response_snippet")
+  errorMessage        String?          @map("error_message")
+  alertId             String?          @map("alert_id")
+  notificationResults String[]         @default([]) @map("notification_results")
+  checkedAt           DateTime         @default(now()) @map("checked_at")
+  rule                NetworkProbeRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  createdAt           DateTime         @default(now()) @map("created_at")
+
+  @@index([ruleId, checkedAt])
+  @@index([status, checkedAt])
+  @@index([alertId])
+  @@map("network_probe_histories")
 }
 
 model HostLogCollectionStatus {
@@ -744,6 +1004,62 @@ model HostAgentJob {
   @@index([hostId])
   @@index([status])
   @@map("host_agent_jobs")
+}
+
+model Topology {
+  id         String         @id @default(cuid())
+  name       String
+  type       String
+  mode       String         @default("structured")
+  remark     String         @default("")
+  canvasData Json           @default("{}") @map("canvas_data")
+  nodes      TopologyNode[]
+  edges      TopologyEdge[]
+  createdAt  DateTime       @default(now()) @map("created_at")
+  updatedAt  DateTime       @updatedAt @map("updated_at")
+
+  @@index([type])
+  @@index([mode])
+  @@map("topologies")
+}
+
+model TopologyNode {
+  id          String         @id @default(cuid())
+  topologyId  String         @map("topology_id")
+  name        String
+  type        String
+  status      String         @default("稳定")
+  description String         @default("")
+  x           Int            @default(80)
+  y           Int            @default(80)
+  topology    Topology       @relation(fields: [topologyId], references: [id], onDelete: Cascade)
+  outgoing    TopologyEdge[] @relation("TopologyEdgeSource")
+  incoming    TopologyEdge[] @relation("TopologyEdgeTarget")
+  createdAt   DateTime       @default(now()) @map("created_at")
+  updatedAt   DateTime       @updatedAt @map("updated_at")
+
+  @@index([topologyId])
+  @@index([type])
+  @@index([status])
+  @@map("topology_nodes")
+}
+
+model TopologyEdge {
+  id         String       @id @default(cuid())
+  topologyId String       @map("topology_id")
+  sourceId   String       @map("source_id")
+  targetId   String       @map("target_id")
+  label      String
+  topology   Topology     @relation(fields: [topologyId], references: [id], onDelete: Cascade)
+  source     TopologyNode @relation("TopologyEdgeSource", fields: [sourceId], references: [id], onDelete: Cascade)
+  target     TopologyNode @relation("TopologyEdgeTarget", fields: [targetId], references: [id], onDelete: Cascade)
+  createdAt  DateTime     @default(now()) @map("created_at")
+  updatedAt  DateTime     @updatedAt @map("updated_at")
+
+  @@index([topologyId])
+  @@index([sourceId])
+  @@index([targetId])
+  @@map("topology_edges")
 }
 
 model BatchJob {
