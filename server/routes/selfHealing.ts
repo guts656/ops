@@ -26,6 +26,9 @@ const conditionSchema = z.object({
 const actionSchema = z.object({
   type: z.enum(['启动服务', '重启服务', '扩缩容', '执行脚本', '发通知']),
   target: z.string().min(1),
+  targetHostId: z.string().trim().min(1).optional(),
+  targetServiceId: z.string().trim().min(1).optional(),
+  targetServiceName: z.string().trim().min(1).optional(),
   retries: z.coerce.number().min(0).optional(),
   cooldown: z.coerce.number().min(0).optional(),
 })
@@ -34,6 +37,12 @@ const notificationSchema = z.object({
   channels: z.array(z.enum(['钉钉', '企业微信', '邮件'])).default([]),
   receivers: z.string().default(''),
   template: z.string().default(''),
+})
+
+const scopeSchema = z.object({
+  allowedHostIds: z.array(z.string().trim().min(1)).max(100).default([]),
+  allowedHostGroup: z.string().trim().min(1).optional(),
+  environment: z.string().trim().min(1).optional(),
 })
 
 const ruleSchema = z.object({
@@ -47,6 +56,7 @@ const ruleSchema = z.object({
   conditions: z.array(conditionSchema).min(1),
   actions: z.array(actionSchema).min(1),
   notification: notificationSchema,
+  scope: scopeSchema.default({ allowedHostIds: [] }),
 })
 
 const historyFiltersSchema = z.object({

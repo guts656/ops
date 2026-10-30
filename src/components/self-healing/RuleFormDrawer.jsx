@@ -1,6 +1,7 @@
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { Alert, AutoComplete, Button, Card, Checkbox, Drawer, Form, Input, InputNumber, Radio, Select, Space, Switch, Typography } from 'antd'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import { getHostOptions, queryHosts } from '../../api/hosts'
 
 const metricOptions = ['cpu_usage', 'memory_usage', 'disk_usage', 'ERROR', 'WARN', 'INFO', 'DEBUG', 'log_count', 'event_count', 'service_not_running', 'service_failed'].map((value) => ({ value }))
 const serviceOptions = ['主机ID/hostname/IP', 'nginx.service', 'postgresql.service', 'payment-api', 'system'].map((value) => ({ value }))
@@ -14,6 +15,7 @@ const defaultRule = {
   conditions: [{ dataSource: '指标', metric: 'cpu_usage', service: '主机ID/hostname/IP', operator: '>', threshold: 85, windowValue: 5, windowUnit: '分钟', intervalValue: 30, intervalUnit: '秒' }],
   actions: [{ type: '重启服务', target: '目标服务名', retries: 1, cooldown: 10 }],
   notification: { channels: ['钉钉'], receivers: '', template: '规则 {{ruleName}} 已触发，服务 {{service}} 当前值 {{value}}。' },
+  scope: { allowedHostIds: [] },
 }
 
 const templates = [
@@ -59,6 +61,18 @@ const templates = [
 export default function RuleFormDrawer({ open, editingRule, saving = false, onClose, onSubmit }) {
   const [form] = Form.useForm()
   const autoExecute = Form.useWatch('autoExecute', form)
+  const [hostOptions, setHostOptions] = useState([])
+  const [hostGroups, setHostGroups] = useState([])
+  const [hostTags, setHostTags] = useState([])
+
+  useEffect(() => {
+    if (!open) return
+    Promise.all([queryHosts({}), getHostOptions()]).then(([hosts, options]) => {
+      setHostOptions(hosts.map((host) => ({ label: `${host.hostname} (${host.ip})`, value: host.id })))
+      setHostGroups(options.groups)
+      setHostTags(options.tags)
+    })
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -153,6 +167,21 @@ export default function RuleFormDrawer({ open, editingRule, saving = false, onCl
               />
             )}
           </Space>
+        </Card>
+
+        <Card title="执行范围" className="self-healing-form-card">
+          <Typography.Paragraph type="secondary">多个范围条件同时生效。未指定范围时沿用条件命中的主机；受控执行始终只允许在此范围内定位服务。</Typography.Paragraph>
+          <Form.Item name={['scope', 'allowedHostIds']} label="指定主机">
+            <Select mode="multiple" showSearch optionFilterProp="label" options={hostOptions} placeholder="留空表示不限制主机 ID" />
+          </Form.Item>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <Form.Item name={['scope', 'allowedHostGroup']} label="主机组">
+              <Select allowClear showSearch optionFilterProp="label" options={hostGroups.map((value) => ({ label: value, value }))} placeholder="留空表示不限制主机组" />
+            </Form.Item>
+            <Form.Item name={['scope', 'environment']} label="环境标签">
+              <Select allowClear showSearch optionFilterProp="label" options={hostTags.map((value) => ({ label: value, value }))} placeholder="按主机标签匹配，例如生产" />
+            </Form.Item>
+          </div>
         </Card>
 
         <Card title="触发条件" className="self-healing-form-card">

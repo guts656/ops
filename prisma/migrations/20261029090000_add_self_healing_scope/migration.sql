@@ -1,0 +1,2 @@
+ALTER TABLE "self_healing_rules"
+ADD COLUMN IF NOT EXISTS "scope" JSONB NOT NULL DEFAULT '{}';

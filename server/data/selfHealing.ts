@@ -12,6 +12,18 @@ function nowText() {
   return new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
 }
 
+const defaultScope = { allowedHostIds: [] as string[] }
+
+function normalizeScope(scope: unknown): SelfHealingRule['scope'] {
+  if (!scope || typeof scope !== 'object') return defaultScope
+  const value = scope as Partial<SelfHealingRule['scope']>
+  return {
+    allowedHostIds: Array.isArray(value.allowedHostIds) ? value.allowedHostIds.filter(Boolean) : [],
+    allowedHostGroup: value.allowedHostGroup?.trim() || undefined,
+    environment: value.environment?.trim() || undefined,
+  }
+}
+
 function maxCooldownMinutes(rule: Pick<SelfHealingRule, 'actions'>) {
   return Math.max(0, ...rule.actions.map((action) => Number(action.cooldown) || 0))
 }
@@ -35,6 +47,7 @@ function toRule(rule: RuleRow): SelfHealingRule {
     conditions: rule.conditions as unknown as SelfHealingRule['conditions'],
     actions: rule.actions as unknown as SelfHealingRule['actions'],
     notification: rule.notification as unknown as SelfHealingRule['notification'],
+    scope: normalizeScope((rule as { scope?: unknown }).scope),
   }
   return { ...value, conditionText: buildRuleConditionText(value) }
 }
@@ -69,6 +82,7 @@ function ruleData(values: SelfHealingRuleValues) {
     conditions: values.conditions as unknown as Prisma.InputJsonValue,
     actions: values.actions as unknown as Prisma.InputJsonValue,
     notification: values.notification as unknown as Prisma.InputJsonValue,
+    scope: (values.scope ?? defaultScope) as unknown as Prisma.InputJsonValue,
   }
 }
 
@@ -135,6 +149,7 @@ export async function copySelfHealingRule(id: string, operator: string) {
       conditions: current.conditions as unknown as Prisma.InputJsonValue,
       actions: current.actions as unknown as Prisma.InputJsonValue,
       notification: current.notification as unknown as Prisma.InputJsonValue,
+      scope: current.scope as unknown as Prisma.InputJsonValue,
     },
   })
   await writeAudit(operator, '复制自愈规则', rule.name, `来源规则 ${current.name}`)

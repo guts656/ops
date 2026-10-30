@@ -19,6 +19,8 @@ interface HostTarget {
   id: string
   hostname: string
   ip: string
+  group: string
+  tags: string[]
   cpu: number
   memory: number
   disk: number
@@ -31,6 +33,16 @@ interface ActionExecutionContext {
   candidateHostIds?: string[]
   duration?: string
   alertId?: string
+}
+
+function normalizeScope(scope: unknown): SelfHealingRule['scope'] {
+  if (!scope || typeof scope !== 'object') return { allowedHostIds: [] }
+  const value = scope as Partial<SelfHealingRule['scope']>
+  return {
+    allowedHostIds: Array.isArray(value.allowedHostIds) ? value.allowedHostIds.filter(Boolean) : [],
+    allowedHostGroup: value.allowedHostGroup?.trim() || undefined,
+    environment: value.environment?.trim() || undefined,
+  }
 }
 
 const metricAliases: Record<string, keyof Pick<HostTarget, 'cpu' | 'memory' | 'disk'>> = {
@@ -82,16 +94,26 @@ function controlledExecutionEnabled(rule: SelfHealingRule) {
   return Boolean(rule.autoExecute && rule.executionMode === 'controlled')
 }
 
+function scopedHostWhere(scope: SelfHealingRule['scope']) {
+  return {
+    ...(scope.allowedHostIds.length ? { id: { in: scope.allowedHostIds } } : {}),
+    ...(scope.allowedHostGroup ? { group: scope.allowedHostGroup } : {}),
+    ...(scope.environment ? { tags: { has: scope.environment } } : {}),
+  }
+}
+
 function actionToControl(action: SelfHealingAction): ServiceControlAction | undefined {
   if (action.type === '启动服务') return 'start'
   if (action.type === '重启服务') return 'restart'
   return undefined
 }
 
-async function metricTargets(service: string): Promise<HostTarget[]> {
+async function metricTargets(service: string, scope: SelfHealingRule['scope']): Promise<HostTarget[]> {
   const keyword = normalize(service)
+  const scopeWhere = scopedHostWhere(scope)
   const hosts = await prisma.host.findMany({
     where: {
+      ...scopeWhere,
       OR: [
         { id: service },
         { hostname: { equals: service, mode: 'insensitive' } },
@@ -99,29 +121,30 @@ async function metricTargets(service: string): Promise<HostTarget[]> {
         { services: { some: { name: { equals: service, mode: 'insensitive' } } } },
       ],
     },
-    select: { id: true, hostname: true, ip: true, cpu: true, memory: true, disk: true },
+    select: { id: true, hostname: true, ip: true, group: true, tags: true, cpu: true, memory: true, disk: true },
   })
   if (hosts.length) return hosts
   return prisma.host.findMany({
     where: {
+      ...scopeWhere,
       OR: [
         { hostname: { contains: keyword, mode: 'insensitive' } },
         { ip: { contains: keyword } },
         { services: { some: { name: { contains: keyword, mode: 'insensitive' } } } },
       ],
     },
-    select: { id: true, hostname: true, ip: true, cpu: true, memory: true, disk: true },
+    select: { id: true, hostname: true, ip: true, group: true, tags: true, cpu: true, memory: true, disk: true },
   })
 }
 
-async function evaluateMetric(condition: SelfHealingCondition): Promise<ConditionResult> {
+async function evaluateMetric(condition: SelfHealingCondition, scope: SelfHealingRule['scope']): Promise<ConditionResult> {
   const metric = metricAliases[normalize(condition.metric)]
   const ms = windowMs(condition)
   if (!metric) {
     return { matched: false, value: 0, samples: 0, target: condition.service, metric: condition.metric, windowMs: ms, evidence: `指标 ${condition.metric} 不支持`, hostIds: [] }
   }
 
-  const hosts = await metricTargets(condition.service)
+  const hosts = await metricTargets(condition.service, scope)
   if (!hosts.length) {
     return { matched: false, value: 0, samples: 0, target: condition.service, metric: condition.metric, windowMs: ms, evidence: `未找到匹配主机或服务：${condition.service}`, hostIds: [] }
   }
@@ -146,14 +169,28 @@ async function evaluateMetric(condition: SelfHealingCondition): Promise<Conditio
   }
 }
 
-async function evaluateLogs(condition: SelfHealingCondition): Promise<ConditionResult> {
+async function scopedHostIds(scope: SelfHealingRule['scope']) {
+  if (!scope.allowedHostGroup && !scope.environment) return scope.allowedHostIds
+  const hosts = await prisma.host.findMany({ where: scopedHostWhere(scope), select: { id: true } })
+  return unique(hosts.map((host) => host.id))
+}
+
+function scopedHostFilter(scope: SelfHealingRule['scope'], hostIds: string[]) {
+  const restricted = scope.allowedHostIds.length > 0 || Boolean(scope.allowedHostGroup || scope.environment)
+  if (!restricted) return {}
+  return { hostId: { in: hostIds } }
+}
+
+async function evaluateLogs(condition: SelfHealingCondition, scope: SelfHealingRule['scope']): Promise<ConditionResult> {
   const ms = windowMs(condition)
   const since = new Date(Date.now() - ms)
   const metric = normalize(condition.metric)
+  const hostIds = await scopedHostIds(scope)
   const where = {
     service: { equals: condition.service, mode: 'insensitive' as const },
     timestamp: { gte: since },
     ...(metric === 'log_count' ? {} : { level: { equals: condition.metric, mode: 'insensitive' as const } }),
+    ...scopedHostFilter(scope, hostIds),
   }
   const [value, hosts] = await Promise.all([
     prisma.appLog.count({ where }),
@@ -171,13 +208,15 @@ async function evaluateLogs(condition: SelfHealingCondition): Promise<ConditionR
   }
 }
 
-async function evaluateEvents(condition: SelfHealingCondition): Promise<ConditionResult> {
+async function evaluateEvents(condition: SelfHealingCondition, scope: SelfHealingRule['scope']): Promise<ConditionResult> {
   const ms = windowMs(condition)
   const since = new Date(Date.now() - ms)
   const metric = normalize(condition.metric)
+  const hostIds = await scopedHostIds(scope)
   const where = {
     service: { equals: condition.service, mode: 'insensitive' as const },
     occurredAt: { gte: since },
+    ...scopedHostFilter(scope, hostIds),
     ...(metric === 'event_count' ? {} : {
       OR: [
         { level: { equals: condition.metric, mode: 'insensitive' as const } },
@@ -201,10 +240,10 @@ async function evaluateEvents(condition: SelfHealingCondition): Promise<Conditio
   }
 }
 
-async function evaluateCondition(condition: SelfHealingCondition) {
-  if (condition.dataSource === '指标') return evaluateMetric(condition)
-  if (condition.dataSource === '日志') return evaluateLogs(condition)
-  return evaluateEvents(condition)
+async function evaluateCondition(condition: SelfHealingCondition, scope: SelfHealingRule['scope']) {
+  if (condition.dataSource === '指标') return evaluateMetric(condition, scope)
+  if (condition.dataSource === '日志') return evaluateLogs(condition, scope)
+  return evaluateEvents(condition, scope)
 }
 
 function triggerValue(rule: SelfHealingRule, results: ConditionResult[]) {
@@ -222,16 +261,22 @@ function isHostInMaintenance(host: { maintenanceEnabled: boolean; maintenanceUnt
   return Boolean(host.maintenanceEnabled && (!host.maintenanceUntil || host.maintenanceUntil > new Date()))
 }
 
-async function resolveServiceTarget(action: SelfHealingAction, candidateHostIds: string[] = []) {
+async function resolveServiceTarget(action: SelfHealingAction, scope: SelfHealingRule['scope'], candidateHostIds: string[] = []) {
   const target = action.target.trim()
   const targetHostId = action.targetHostId?.trim()
   const targetServiceId = action.targetServiceId?.trim()
   const targetServiceName = action.targetServiceName?.trim()
-  const scopedHostIds = unique([targetHostId ?? '', ...candidateHostIds])
+  const candidateIds = unique(candidateHostIds)
+  const allowedIds = unique(scope.allowedHostIds)
+  const scopedHostIds = targetHostId
+    ? [targetHostId]
+    : allowedIds.length
+      ? (candidateIds.length ? candidateIds.filter((id) => allowedIds.includes(id)) : allowedIds)
+      : candidateIds
 
   if (targetServiceId) {
-    const service = await prisma.hostService.findUnique({ where: { id: targetServiceId }, include: { host: true } })
-    if (!service) throw new Error(`未找到服务目标：${targetServiceId}`)
+    const service = await prisma.hostService.findFirst({ where: { id: targetServiceId, host: scopedHostWhere(scope) }, include: { host: true } })
+    if (!service) throw new Error(`未找到范围内的服务目标：${targetServiceId}`)
     if (targetHostId && service.hostId !== targetHostId) throw new Error(`服务目标 ${service.name} 不属于指定目标主机`)
     return service
   }
@@ -245,6 +290,7 @@ async function resolveServiceTarget(action: SelfHealingAction, candidateHostIds:
         { id: lookupName },
         { name: { equals: lookupName, mode: 'insensitive' as const } },
       ],
+      host: scopedHostWhere(scope),
       ...(scopedHostIds.length ? { hostId: { in: scopedHostIds } } : {}),
     },
     include: { host: true },
@@ -271,7 +317,7 @@ async function executeActionWithRetries(rule: SelfHealingRule, action: SelfHeali
 
   let service: Awaited<ReturnType<typeof resolveServiceTarget>>
   try {
-    service = await resolveServiceTarget(action, candidateHostIds)
+    service = await resolveServiceTarget(action, rule.scope, candidateHostIds)
     if (isHostInMaintenance(service.host)) throw new Error(`主机 ${service.host.hostname} 正在维护中，跳过受控执行`)
   } catch (error) {
     return {
@@ -290,7 +336,7 @@ async function executeActionWithRetries(rule: SelfHealingRule, action: SelfHeali
     try {
       const { connection } = await loadProbeHostConnection(service.hostId, 120_000)
       const result = await executeHostServiceControl({
-        host: service.host,
+        host: { ...service.host, os: service.host.os as 'Linux' | 'Windows' },
         service,
         connection,
         operator: 'system:self-healing',
@@ -370,7 +416,7 @@ async function evaluateRule(rule: SelfHealingRule) {
   try {
     const results = []
     for (const condition of rule.conditions) {
-      results.push(await evaluateCondition(condition))
+      results.push(await evaluateCondition(condition, rule.scope))
     }
     const matched = rule.logic === 'OR' ? results.some((result) => result.matched) : results.every((result) => result.matched)
     if (!matched) return undefined
@@ -404,6 +450,7 @@ function toSelfHealingRule(rule: NonNullable<Awaited<ReturnType<typeof prisma.se
     conditions: rule.conditions as unknown as SelfHealingRule['conditions'],
     actions: rule.actions as unknown as SelfHealingRule['actions'],
     notification: rule.notification as unknown as SelfHealingRule['notification'],
+    scope: normalizeScope(rule.scope),
     conditionText: '',
   }
 }

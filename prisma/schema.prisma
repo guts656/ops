@@ -707,6 +707,7 @@ model SelfHealingRule {
   conditions         Json
   actions            Json
   notification       Json
+  scope              Json                 @default("{}")
   executions         SelfHealingExecution[]
   alertHandlingRules AlertHandlingRule[]
   createdAt          DateTime               @default(now()) @map("created_at")

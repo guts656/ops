@@ -30,6 +30,13 @@ export interface SelfHealingAction {
   cooldown?: number
 }
 
+export interface SelfHealingScope {
+  allowedHostIds: string[]
+  allowedHostGroup?: string
+  environment?: string
+}
+
+
 export interface SelfHealingNotification {
   channels: SelfHealingChannel[]
   receivers: string
@@ -63,6 +70,7 @@ export interface SelfHealingRule {
   conditions: SelfHealingCondition[]
   actions: SelfHealingAction[]
   notification: SelfHealingNotification
+  scope: SelfHealingScope
   conditionText: string
 }
 
