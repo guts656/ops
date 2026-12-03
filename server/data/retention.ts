@@ -60,10 +60,25 @@ export async function cleanupRetainedData(now = new Date()) {
   const logsCutoff = cutoff(now, settings.logsDays)
   const metricsCutoff = cutoff(now, settings.metricsDays)
   const alertsCutoff = cutoff(now, settings.resolvedAlertsDays)
-  const logs = await purge(
-    () => prisma.appLog.findMany({ where: { timestamp: { lt: logsCutoff } }, select: { id: true }, take: batchSize }),
-    (ids) => prisma.appLog.deleteMany({ where: { id: { in: ids } } }),
-  )
+  // Expire the oldest logs using the timestamp index without returning large ID arrays to Node.
+  const logBatchSize = 20_000
+  const deadline = Date.now() + 60_000
+  let logs = 0
+  for (let batch = 0; batch < 20 && Date.now() < deadline; batch += 1) {
+    const count = await prisma.$executeRaw`
+      DELETE FROM app_logs AS logs
+      USING (
+        SELECT id FROM app_logs
+        WHERE timestamp < ${logsCutoff}
+        ORDER BY timestamp
+        LIMIT ${logBatchSize}
+        FOR UPDATE SKIP LOCKED
+      ) AS expired
+      WHERE logs.id = expired.id
+    `
+    logs += count
+    if (count < logBatchSize) break
+  }
   const webhookLogs = await purge(
     () => prisma.alertWebhookLog.findMany({ where: { createdAt: { lt: logsCutoff } }, select: { id: true }, take: batchSize }),
     (ids) => prisma.alertWebhookLog.deleteMany({ where: { id: { in: ids } } }),

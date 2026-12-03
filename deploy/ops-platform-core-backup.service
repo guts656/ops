@@ -1,0 +1,11 @@
+[Unit]
+Description=Ops Platform core database backup
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=ai-agent
+WorkingDirectory=/data/ops-platform
+ExecStart=/bin/bash /data/ops-platform/scripts/backup-platform-core.sh
+Nice=10
+IOSchedulingClass=idle

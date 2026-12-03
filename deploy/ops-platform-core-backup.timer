@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily Ops Platform core database backup
+
+[Timer]
+OnCalendar=*-*-* 03:10:00 Asia/Shanghai
+Persistent=true
+
+[Install]
+WantedBy=timers.target
