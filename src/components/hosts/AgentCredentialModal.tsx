@@ -51,8 +51,8 @@ export default function AgentCredentialModal({ open, title, host, loading = fals
           </Radio.Group>
         </Form.Item>
         {showApiBaseUrl ? (
-          <Form.Item name="apiBaseUrl" label="Agent 回连 API 地址" rules={[{ required: true, message: '请输入 Agent 回连 API 地址' }, { type: 'url', message: '请输入完整 URL，例如 http://172.29.25.200:18080' }]}>
-            <Input placeholder="例如 http://172.29.25.200:18080" />
+          <Form.Item name="apiBaseUrl" label="Agent 回连 API 地址" rules={[{ required: true, message: '请输入 Agent 回连 API 地址' }, { type: 'url', message: '请输入完整 URL，例如 http://172.29.20.25:18080' }]}>
+            <Input placeholder="例如 http://172.29.20.25:18080" />
           </Form.Item>
         ) : null}
         {authType === '密码' ? (

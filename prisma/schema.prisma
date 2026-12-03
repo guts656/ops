@@ -648,6 +648,8 @@ model Host {
   serviceEvents    ServiceEvent[]
   containers       HostContainer[]
   logCollectionStatus HostLogCollectionStatus?
+  protectionReport HostProtectionReport?
+  protectionConfig HostProtectionConfig?
   pullCredential   HostPullCredential?
   batchTargets     BatchJobTarget[]
   batchArtifacts   BatchJobArtifact[]
@@ -851,6 +853,29 @@ model HostLogCollectionStatus {
   @@index([status])
   @@index([sampledAt])
   @@map("host_log_collection_statuses")
+}
+
+model HostProtectionReport {
+  hostId    String   @id @map("host_id")
+  host      Host     @relation(fields: [hostId], references: [id], onDelete: Cascade)
+  sampledAt DateTime @map("sampled_at")
+  signals   Json     @default("[]")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([sampledAt])
+  @@map("host_protection_reports")
+}
+
+model HostProtectionConfig {
+  hostId    String   @id @map("host_id")
+  host      Host     @relation(fields: [hostId], references: [id], onDelete: Cascade)
+  firewall  Boolean  @default(true)
+  antivirus Boolean  @default(true)
+  backup    Boolean  @default(true)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("host_protection_configs")
 }
 
 model HostPullCredential {

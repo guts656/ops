@@ -4,8 +4,8 @@
 
 当前测试机约定：
 
-- 服务器：`172.29.25.200`
-- SSH：`ssh -i ~/.ssh/ai_ubuntu_key ai-agent@172.29.25.200`
+- 服务器：`172.29.20.25`
+- SSH：`ssh -i ~/.ssh/ai_ubuntu_key ai-agent@172.29.20.25`
 - 部署目录：`/data/ops-platform`
 - Compose 命令：当前服务器使用旧版 `docker-compose` 1.25.0，不是 `docker compose` 插件。
 
@@ -29,7 +29,7 @@
 ## 首次部署前检查
 
 ```bash
-ssh -i ~/.ssh/ai_ubuntu_key ai-agent@172.29.25.200
+ssh -i ~/.ssh/ai_ubuntu_key ai-agent@172.29.20.25
 hostname
 id
 docker version
@@ -95,7 +95,7 @@ NODE_ENV=production
 PORT=3001
 DATABASE_URL="postgresql://ops_platform:<db-password>@127.0.0.1:5432/ops_platform?schema=public"
 WEB_PORT=18080
-CORS_ORIGINS=http://172.29.25.200:18080
+CORS_ORIGINS=http://172.29.20.25:18080
 JWT_SECRET=<replace-with-at-least-32-random-characters>
 OPS_AGENT_TOKEN_PEPPER=<replace-with-at-least-32-random-characters>
 CREDENTIAL_ENCRYPTION_KEY=<replace-with-at-least-32-random-characters>
@@ -106,13 +106,13 @@ CREDENTIAL_ENCRYPTION_KEY=<replace-with-at-least-32-random-characters>
 新增主机安装 Agent 时，后端默认优先使用 `OPS_AGENT_PUBLIC_URL`。如果未配置，才会使用平台服务器的非内部网卡 IPv4 加 `PORT`，例如：
 
 ```text
-http://172.29.25.200:3001
+http://172.29.20.25:3001
 ```
 
 当前测试环境外部入口走 Nginx `18080`，而 `3001` 不一定对被纳管主机开放，因此建议显式配置：
 
 ```env
-OPS_AGENT_PUBLIC_URL=http://172.29.25.200:18080
+OPS_AGENT_PUBLIC_URL=http://172.29.20.25:18080
 ```
 
 不要在代码中重新加入旧的硬编码候选 IP。
@@ -180,7 +180,7 @@ curl -fsS http://127.0.0.1:18080/api/health
 浏览器访问：
 
 ```text
-http://172.29.25.200:18080/
+http://172.29.20.25:18080/
 ```
 
 验证内容：
@@ -190,7 +190,7 @@ http://172.29.25.200:18080/
 - Socket.IO 实时通知无 400/502。
 - 批量任务文件目录可写。
 - API 日志无生产密钥缺失错误。
-- 新增/重装主机 Agent 回连地址使用 `OPS_AGENT_PUBLIC_URL`，测试环境应为 `http://172.29.25.200:18080`。
+- 新增/重装主机 Agent 回连地址使用 `OPS_AGENT_PUBLIC_URL`，测试环境应为 `http://172.29.20.25:18080`。
 
 ## 回滚
 

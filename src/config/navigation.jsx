@@ -34,6 +34,7 @@ export const navigationItems = [
   { key: '/topology', path: '/topology', icon: <ClusterOutlined />, label: '服务拓扑', title: '服务拓扑', subtitle: '维护业务拓扑、自由画板，并同步主机、Agent、服务、容器和告警状态', permission: PERMISSIONS.TOPOLOGY_VIEW },
   { key: '/alert-handling', path: '/alert-handling', icon: <BellOutlined />, label: '告警自动处理', title: '告警自动处理', subtitle: '将外部告警映射到安全模式自愈规则', permission: PERMISSIONS.ALERT_HANDLING_VIEW },
   { key: '/inspection', path: '/inspection', icon: <SafetyCertificateOutlined />, label: '巡检与探测', title: '巡检与探测', subtitle: '真实巡检、配置基线与通用网络探测', permission: PERMISSIONS.INSPECTION_VIEW },
+  { key: '/protection-status', path: '/protection-status', icon: <FileProtectOutlined />, label: '防护状态', title: '防护状态', subtitle: '按主机查看防火墙、防病毒、备份与配置基线', permission: PERMISSIONS.INSPECTION_VIEW },
   { key: '/dq2-health', path: '/dq2-health', icon: <ApiOutlined />, label: 'DQ2 行情健检', title: 'DQ2 行情健检', subtitle: '检查 DQ2 连接、行情、历史数据与商品查询链路', permission: PERMISSIONS.INTERNAL_VIEW },
   { key: '/platform-operations', path: '/platform-operations', icon: <MonitorOutlined />, label: '平台运行中心', title: '平台运行中心', subtitle: '平台任务、告警投递和 Agent 版本治理', permission: PERMISSIONS.SETTINGS_VIEW },
   { key: '/xm2-convert', path: '/xm2-convert', icon: <SwapOutlined />, label: 'xm2 转换', title: 'xm2 转换', subtitle: '将旧 monitor.json 中的日志内容监控转换为平台日志监控规则', permission: PERMISSIONS.LOGS_MANAGE },

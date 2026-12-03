@@ -65,6 +65,16 @@ const logCollectionStatusSchema = z.object({
   paths: z.array(logCollectionPathStatusSchema).max(50).optional(),
   rawPayload: z.unknown().optional(),
 })
+const protectionReportSchema = z.object({
+  signals: z.array(z.object({
+    key: z.enum(['firewall', 'antivirus', 'backup']),
+    state: z.enum(['unconfigured', 'pending', 'healthy', 'warning', 'error']),
+    summary: z.string().min(1).max(300),
+    source: z.string().max(300).optional(),
+    observedAt: z.string().datetime().optional(),
+    details: z.array(z.string().max(500)).max(10).optional(),
+  })).min(1).max(3),
+}).refine((value) => new Set(value.signals.map((signal) => signal.key)).size === value.signals.length, '防护检查类型重复')
 const localLogMonitorMatchSchema = z.object({
   file: z.coerce.string().min(1).max(1024),
   lineNumber: z.coerce.number().int().min(1),
@@ -673,6 +683,35 @@ router.post('/hosts/:id/log-status', async (req, res, next) => {
       ...values,
       sampledAt: values.sampledAt ? new Date(values.sampledAt) : undefined,
       rawPayload: values.rawPayload ?? req.body,
+    })
+    await touchAgentHeartbeat(auth.host.id)
+    res.json({ ok: true })
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.get('/hosts/:id/protection-config', async (req, res, next) => {
+  try {
+    const auth = await authenticateAgentHost(req)
+    if ('status' in auth) return res.status(auth.status).json({ message: auth.message })
+    const config = await prisma.hostProtectionConfig.findUnique({ where: { hostId: auth.host.id }, select: { firewall: true, antivirus: true, backup: true } })
+    res.json(config ?? { firewall: true, antivirus: true, backup: true })
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.post('/hosts/:id/protection-report', async (req, res, next) => {
+  try {
+    const auth = await authenticateAgentHost(req)
+    if ('status' in auth) return res.status(auth.status).json({ message: auth.message })
+    const values = protectionReportSchema.parse(req.body)
+    const sampledAt = new Date()
+    await prisma.hostProtectionReport.upsert({
+      where: { hostId: auth.host.id },
+      create: { hostId: auth.host.id, sampledAt, signals: values.signals },
+      update: { sampledAt, signals: values.signals },
     })
     await touchAgentHeartbeat(auth.host.id)
     res.json({ ok: true })

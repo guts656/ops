@@ -2,7 +2,7 @@ import type { AgentBackendCandidateResult, AgentInstallOptions, AgentOperationRe
 import { runSshCommand, testSshConnection } from './ssh.ts'
 import { runWinrmCommand, testWinrmConnection, uploadWinrmFile } from './winrm.ts'
 
-export const AGENT_VERSION = 'v2.10.30'
+export const AGENT_VERSION = 'v2.10.32'
 
 function toOperationResult(result: RemoteCommandResult): AgentOperationResult {
   return { ...result, status: result.success ? 'success' : 'failed' }
@@ -489,6 +489,98 @@ def discover_containers():
         })
     return containers
 
+def protection_signal(key, state, summary, source='', observed_at=None, details=None):
+    item = {'key': key, 'state': state, 'summary': summary, 'source': source}
+    if observed_at:
+        item['observedAt'] = observed_at
+    if details:
+        item['details'] = details[:10]
+    return item
+
+
+def protection_time(path):
+    return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat().replace('+00:00', 'Z')
+
+
+def check_linux_firewall():
+    ufw = shutil.which('ufw') or ('/usr/sbin/ufw' if Path('/usr/sbin/ufw').exists() else None)
+    if not ufw:
+        return protection_signal('firewall', 'unconfigured', '未检测到 UFW', 'ufw status')
+    result = subprocess.run([ufw, 'status'], capture_output=True, text=True, timeout=10, check=False)
+    if result.returncode:
+        return protection_signal('firewall', 'error', 'UFW 状态读取失败', 'ufw status', details=[compact_text(result.stderr, 300)])
+    match = re.search(r'^Status:\s*(\S+)', result.stdout, re.I | re.M)
+    if not match:
+        return protection_signal('firewall', 'error', '无法识别 UFW 状态', 'ufw status')
+    active = match.group(1).lower() == 'active'
+    return protection_signal('firewall', 'healthy' if active else 'warning', 'UFW 已启用' if active else 'UFW 未启用', 'ufw status')
+
+
+def check_linux_antivirus():
+    log_dir = Path('/var/log/clamav')
+    reports = sorted(log_dir.glob('scan-*.log'), key=lambda p: p.stat().st_mtime, reverse=True) if log_dir.is_dir() else []
+    if not reports:
+        state = 'pending' if shutil.which('clamscan') or shutil.which('clamdscan') else 'unconfigured'
+        return protection_signal('antivirus', state, '未找到 ClamAV 扫描报告' if state == 'pending' else '未检测到 ClamAV', str(log_dir))
+    report = reports[0]
+    with report.open('rb') as handle:
+        handle.seek(max(0, report.stat().st_size - 1024 * 1024))
+        content = handle.read().decode('utf-8', 'replace')
+    scanned = re.search(r'^Scanned files:\s*(\d+)', content, re.M | re.I)
+    infected = re.search(r'^Infected files:\s*(\d+)', content, re.M | re.I)
+    observed = protection_time(report)
+    if not scanned or not infected or ('scan end' not in content.lower() and 'SCAN SUMMARY' not in content):
+        return protection_signal('antivirus', 'pending', '扫描报告尚未完成或格式无法识别', str(report), observed)
+    scanned_count, infected_count = int(scanned.group(1)), int(infected.group(1))
+    if scanned_count == 0:
+        return protection_signal('antivirus', 'pending', '扫描报告未包含已扫描文件', str(report), observed)
+    if infected_count:
+        return protection_signal('antivirus', 'error', '扫描发现 ' + str(infected_count) + ' 个感染文件', str(report), observed, ['已扫描 ' + str(scanned_count) + ' 个文件'])
+    age_days = (datetime.now(timezone.utc).timestamp() - report.stat().st_mtime) / 86400
+    if age_days > 8:
+        return protection_signal('antivirus', 'warning', '最近扫描超过 8 天', str(report), observed)
+    signatures = [p for p in (Path('/var/lib/clamav/daily.cld'), Path('/var/lib/clamav/daily.cvd')) if p.exists()]
+    if not signatures or (datetime.now(timezone.utc).timestamp() - max(p.stat().st_mtime for p in signatures)) > 3 * 86400:
+        return protection_signal('antivirus', 'warning', '病毒库未找到或超过 3 天未更新', str(report), observed)
+    return protection_signal('antivirus', 'healthy', '扫描 ' + str(scanned_count) + ' 个文件，未发现感染', str(report), observed)
+
+
+def check_linux_backup():
+    log_dir = Path('/var/log/vzdump')
+    if not log_dir.is_dir():
+        return protection_signal('backup', 'unconfigured', '未检测到 Proxmox vzdump 日志', str(log_dir))
+    reports = sorted(log_dir.glob('*.log'), key=lambda p: p.stat().st_mtime, reverse=True)[:40]
+    if not reports:
+        return protection_signal('backup', 'pending', '尚无 vzdump 备份记录', str(log_dir))
+    recent = [p for p in reports if datetime.now(timezone.utc).timestamp() - p.stat().st_mtime <= 8 * 86400]
+    if not recent:
+        return protection_signal('backup', 'warning', '最近备份记录超过 8 天', str(log_dir), protection_time(reports[0]))
+    failed = []
+    for report in recent:
+        with report.open('rb') as handle:
+            handle.seek(max(0, report.stat().st_size - 256 * 1024))
+            content = handle.read().decode('utf-8', 'replace')
+        if re.search(r'\bERROR:', content) or not re.search(r'Finished Backup of (?:VM|CT)\s+\d+', content):
+            failed.append(report.name)
+    if failed:
+        return protection_signal('backup', 'error', str(len(failed)) + '/' + str(len(recent)) + ' 个近期备份未确认成功', str(log_dir), protection_time(recent[0]), failed)
+    return protection_signal('backup', 'healthy', str(len(recent)) + ' 个近期备份成功', str(log_dir), protection_time(recent[0]))
+
+
+def collect_linux_protection():
+    signals = []
+    config = get_json('/api/agent/hosts/' + HOST_ID + '/protection-config')
+    for key, check in (('firewall', check_linux_firewall), ('antivirus', check_linux_antivirus), ('backup', check_linux_backup)):
+        if config.get(key) is False:
+            signals.append(protection_signal(key, 'unconfigured', '未启用此项检查'))
+            continue
+        try:
+            signals.append(check())
+        except Exception as exc:
+            signals.append(protection_signal(key, 'error', '防护检查失败', details=[compact_text(exc, 300)]))
+    return {'signals': signals}
+
+
 def collect_once():
     state = load_state()
     try:
@@ -497,6 +589,10 @@ def collect_once():
             post('/api/agent/hosts/' + HOST_ID + '/metrics', collect_metrics())
         except (urllib.error.URLError, TimeoutError, OSError, RuntimeError) as exc:
             print('metrics upload failed: ' + str(exc), file=sys.stderr)
+        try:
+            post('/api/agent/hosts/' + HOST_ID + '/protection-report', collect_linux_protection())
+        except (urllib.error.URLError, TimeoutError, OSError, RuntimeError) as exc:
+            print('protection upload failed: ' + str(exc), file=sys.stderr)
         containers = discover_containers()
         if containers:
             post('/api/agent/hosts/' + HOST_ID + '/containers', {'containers': containers})
@@ -1184,6 +1280,78 @@ function Post-LogCollectionStatus($status) {
   if (-not $status) { return }
   if ($status.status -eq 'ok' -and $status.configPaths.Count -gt 0 -and $status.matchedFiles -eq 0) { $status.status = 'warning' }
   Post-Json "/api/agent/hosts/$($config.hostId)/log-status" $status
+}
+function New-ProtectionSignal($key, $state, $summary, $source, $observedAt) {
+  $signal = @{ key = $key; state = $state; summary = $summary; source = $source }
+  if ($observedAt) { $signal.observedAt = $observedAt }
+  return $signal
+}
+function Get-FirewallProtection {
+  if (-not (Get-Command Get-NetFirewallProfile -ErrorAction SilentlyContinue)) {
+    return New-ProtectionSignal 'firewall' 'unconfigured' '未检测到 Windows 防火墙管理接口' 'Get-NetFirewallProfile' $null
+  }
+  try {
+    $profiles = @(Get-NetFirewallProfile -ErrorAction Stop)
+    if ($profiles.Count -eq 0) { return New-ProtectionSignal 'firewall' 'pending' '未返回防火墙配置' 'Get-NetFirewallProfile' $null }
+    $disabled = @($profiles | Where-Object { -not $_.Enabled } | ForEach-Object { [string]$_.Name })
+    if ($disabled.Count -gt 0) { return New-ProtectionSignal 'firewall' 'warning' ("未启用：" + ($disabled -join '、')) 'Get-NetFirewallProfile' $null }
+    return New-ProtectionSignal 'firewall' 'healthy' '所有防火墙配置均已启用' 'Get-NetFirewallProfile' $null
+  } catch {
+    return New-ProtectionSignal 'firewall' 'error' '防火墙状态读取失败' 'Get-NetFirewallProfile' $null
+  }
+}
+function Get-AntivirusProtection {
+  if (-not (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) {
+    return New-ProtectionSignal 'antivirus' 'unconfigured' '未检测到 Microsoft Defender' 'Get-MpComputerStatus' $null
+  }
+  try {
+    $status = Get-MpComputerStatus -ErrorAction Stop
+    if (-not $status.AntivirusEnabled -or -not $status.RealTimeProtectionEnabled) {
+      return New-ProtectionSignal 'antivirus' 'warning' 'Defender 防病毒或实时防护未启用' 'Get-MpComputerStatus' $null
+    }
+    $signature = $status.AntivirusSignatureLastUpdated
+    if (-not $signature -or $signature.Year -lt 2000 -or ((Get-Date) - $signature).TotalDays -gt 3) {
+      return New-ProtectionSignal 'antivirus' 'warning' 'Defender 病毒库超过 3 天未更新' 'Get-MpComputerStatus' $null
+    }
+    $scans = @($status.QuickScanEndTime, $status.FullScanEndTime) | Where-Object { $_ -and $_.Year -ge 2000 } | Sort-Object -Descending
+    $scans = @($scans)
+    if ($scans.Count -eq 0) { return New-ProtectionSignal 'antivirus' 'pending' 'Defender 已启用，尚无扫描完成记录' 'Get-MpComputerStatus' $null }
+    $observed = $scans[0].ToUniversalTime().ToString('o')
+    if (((Get-Date) - $scans[0]).TotalDays -gt 8) {
+      return New-ProtectionSignal 'antivirus' 'warning' 'Defender 最近扫描超过 8 天' 'Get-MpComputerStatus' $observed
+    }
+    if (Get-Command Get-MpThreatDetection -ErrorAction SilentlyContinue) {
+      $threats = @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.InitialDetectionTime -gt (Get-Date).AddDays(-8) })
+      if ($threats.Count -gt 0) { return New-ProtectionSignal 'antivirus' 'warning' ("近 8 天有 " + $threats.Count + ' 条威胁检测记录') 'Get-MpThreatDetection' $observed }
+    }
+    return New-ProtectionSignal 'antivirus' 'healthy' 'Defender 已启用，病毒库与扫描时间正常' 'Get-MpComputerStatus' $observed
+  } catch {
+    return New-ProtectionSignal 'antivirus' 'error' 'Defender 状态读取失败' 'Get-MpComputerStatus' $null
+  }
+}
+function Get-BackupProtection {
+  $logName = 'Microsoft-Windows-Backup/Operational'
+  try {
+    $log = Get-WinEvent -ListLog $logName -ErrorAction Stop
+    if (-not $log.IsEnabled) { return New-ProtectionSignal 'backup' 'unconfigured' 'Windows Backup 事件日志未启用' $logName $null }
+    $events = @(Get-WinEvent -FilterHashtable @{ LogName = $logName; Id = @(4, 5) } -MaxEvents 1 -ErrorAction SilentlyContinue)
+    if ($events.Count -eq 0) { return New-ProtectionSignal 'backup' 'pending' '尚无 Windows Backup 完成事件' $logName $null }
+    $event = $events[0]
+    $observed = $event.TimeCreated.ToUniversalTime().ToString('o')
+    if ($event.Id -eq 5) { return New-ProtectionSignal 'backup' 'error' '最近一次 Windows Backup 失败' $logName $observed }
+    if (((Get-Date) - $event.TimeCreated).TotalDays -gt 8) { return New-ProtectionSignal 'backup' 'warning' '最近一次 Windows Backup 超过 8 天' $logName $observed }
+    return New-ProtectionSignal 'backup' 'healthy' '最近一次 Windows Backup 成功' $logName $observed
+  } catch {
+    return New-ProtectionSignal 'backup' 'unconfigured' '未检测到 Windows Backup 事件日志' $logName $null
+  }
+}
+function Collect-Protection {
+  $settings = Get-Json "/api/agent/hosts/$($config.hostId)/protection-config"
+  $signals = @()
+  if ($null -ne $settings.firewall -and $settings.firewall -eq $false) { $signals += New-ProtectionSignal 'firewall' 'unconfigured' '未启用此项检查' '' $null } else { $signals += Get-FirewallProtection }
+  if ($null -ne $settings.antivirus -and $settings.antivirus -eq $false) { $signals += New-ProtectionSignal 'antivirus' 'unconfigured' '未启用此项检查' '' $null } else { $signals += Get-AntivirusProtection }
+  if ($null -ne $settings.backup -and $settings.backup -eq $false) { $signals += New-ProtectionSignal 'backup' 'unconfigured' '未启用此项检查' '' $null } else { $signals += Get-BackupProtection }
+  return @{ signals = $signals }
 }
 function Get-OpsWmi($className) {
   if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) { return Get-CimInstance $className }
@@ -2031,6 +2199,11 @@ function Collect-Once {
     Post-Json "/api/agent/hosts/$($config.hostId)/metrics" $metrics
   } catch {
     Write-Output "metrics upload skipped: $($_.Exception.Message)"
+  }
+  try {
+    Post-Json "/api/agent/hosts/$($config.hostId)/protection-report" (Collect-Protection)
+  } catch {
+    Write-Output "protection upload skipped: $($_.Exception.Message)"
   }
   try {
     $services = @(Collect-Services)
