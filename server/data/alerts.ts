@@ -101,7 +101,7 @@ export async function queryAlerts(filters: AlertFilters): Promise<AlertPage> {
     prisma.alert.count({ where }),
     prisma.alert.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       skip: (page - 1) * pageSize,
       take: pageSize,
     }),

@@ -1,13 +1,15 @@
-import { Card, Empty } from 'antd'
+import { Card, Empty, Flex, Pagination } from 'antd'
 import * as echarts from 'echarts'
 import { useEffect, useRef } from 'react'
 import type { HostResourcePoint } from '../../types/host'
 
 interface Props {
   data: HostResourcePoint[]
+  pagination: { current: number; pageSize: number; total: number }
+  onPageChange: (page: number, pageSize: number) => void
 }
 
-export default function HostResourceTrend({ data }: Props) {
+export default function HostResourceTrend({ data, pagination, onPageChange }: Props) {
   const chartRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -36,8 +38,9 @@ export default function HostResourceTrend({ data }: Props) {
   }, [data])
 
   return (
-    <Card title="近 24 小时资源使用趋势">
+    <Card title="资源使用趋势">
       {data.length ? <div ref={chartRef} style={{ height: 340 }} /> : <Empty description="暂无 Agent 指标上报" />}
+      <Flex justify="end"><Pagination size="small" current={pagination.current} pageSize={pagination.pageSize} total={pagination.total} showSizeChanger pageSizeOptions={[50, 100, 200, 500]} showTotal={(total) => `共 ${total} 个采样点`} onChange={onPageChange} /></Flex>
     </Card>
   )
 }

@@ -3,7 +3,7 @@ import { prisma } from '../db/prisma'
 import { shanghaiTime } from '../utils/time'
 import { emitNotificationEvent } from './realtime'
 
-export type NotificationType = 'alert' | 'self_healing' | 'webhook' | 'system'
+export type NotificationType = 'alert' | 'self_healing' | 'webhook' | 'system' | 'plane_purple_card'
 export type NotificationLevel = 'info' | 'success' | 'warning' | 'error'
 
 export interface NotificationInput {

@@ -11,3 +11,13 @@ export function requirePermission(permission: Permission) {
     next()
   }
 }
+
+export function requireAnyPermission(...permissions: Permission[]) {
+  return (req: AuthRequest, res: Response, next: NextFunction) => {
+    if (!req.user) return res.status(401).json({ message: '请先登录' })
+    if (!permissions.some((permission) => req.user!.permissions.includes(permission))) {
+      return res.status(403).json({ message: '当前角色无权限执行该操作' })
+    }
+    next()
+  }
+}

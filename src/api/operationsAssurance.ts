@@ -7,7 +7,7 @@ export async function runInspection(templateId: string) { return (await http.pos
 
 export async function listConfigBaselines() { return (await http.get<{ data: ConfigBaseline[] }>('/config-baselines')).data.data }
 export async function listConfigBaselineChecks(baselineId?: string) { return (await http.get<{ data: ConfigBaselineCheck[] }>('/config-baselines/checks', { params: { baselineId } })).data.data }
-export async function createConfigBaseline(input: ConfigBaselineInput) { return (await http.post<{ data: ConfigBaseline }>('/config-baselines', input)).data.data }
+export async function createConfigBaseline(input: ConfigBaselineInput) { return (await http.post<{ data: ConfigBaseline[] }>('/config-baselines', input)).data.data }
 export async function updateConfigBaseline(id: string, input: ConfigBaselineInput) { return (await http.put<{ data: ConfigBaseline }>(`/config-baselines/${id}`, input)).data.data }
 export async function deleteConfigBaseline(id: string) { await http.delete(`/config-baselines/${id}`) }
 export async function checkConfigBaseline(id: string) { return (await http.post<{ data: ConfigBaselineCheck }>(`/config-baselines/${id}/check`)).data.data }

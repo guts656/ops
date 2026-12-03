@@ -2,6 +2,7 @@ import type { Prisma } from '../../src/generated/prisma/client'
 import { prisma } from '../db/prisma.ts'
 import type { AgentLogInput, AppLog, LogFilters } from '../types/log'
 import { shanghaiTime } from '../utils/time'
+import { cleanupRetainedData, getRetentionSettings } from './retention'
 
 type LogRow = NonNullable<Awaited<ReturnType<typeof prisma.appLog.findFirst>>>
 
@@ -122,7 +123,8 @@ function defaultQueryWindowMs(filters: LogFilters) {
 }
 
 export async function cleanupOldAppLogs(now = new Date()) {
-  return prisma.appLog.deleteMany({ where: { timestamp: { lt: logRetentionCutoffUtc(now) } } })
+  const result = await cleanupRetainedData(now)
+  return { count: result.logs, metrics: result.metrics, alerts: result.alerts }
 }
 
 export async function queryLogs(filters: LogFilters) {
@@ -136,27 +138,30 @@ export async function queryLogs(filters: LogFilters) {
   if (sourceFilter) clauses.push(sourceFilter)
   if (keyword) clauses.push({ OR: [{ traceId: { contains: keyword, mode: 'insensitive' } }, { message: { contains: keyword, mode: 'insensitive' } }, { service: { contains: keyword, mode: 'insensitive' } }] })
   const now = new Date()
+  const { logsDays } = await getRetentionSettings()
+  const retainedSince = new Date(startOfShanghaiTodayUtc(now).getTime() - (logsDays - 1) * DAY_MS)
   const where: Prisma.AppLogWhereInput = {
     service: serviceFilter,
     level: filters.level,
     hostId: filters.hostId,
     timestamp: {
-      gte: filters.startTime ? new Date(filters.startTime) : new Date(Math.max(logRetentionCutoffUtc(now).getTime(), now.getTime() - (defaultWindowMs ?? DEFAULT_QUERY_WINDOW_MS))),
+      gte: filters.startTime ? new Date(filters.startTime) : new Date(Math.max(retainedSince.getTime(), now.getTime() - (defaultWindowMs ?? DEFAULT_QUERY_WINDOW_MS))),
       lte: filters.endTime ? new Date(filters.endTime) : undefined,
     },
     AND: clauses.length ? clauses : undefined,
   }
 
-  const rows = await prisma.appLog.findMany({ where, orderBy: { timestamp: 'desc' }, skip: (page - 1) * pageSize, take: pageSize + 1 })
-  const hasMore = rows.length > pageSize
-  const data = hasMore ? rows.slice(0, pageSize) : rows
-  const total = hasMore ? page * pageSize + 1 : (page - 1) * pageSize + data.length
+  const [total, data] = await prisma.$transaction([
+    prisma.appLog.count({ where }),
+    prisma.appLog.findMany({ where, orderBy: [{ timestamp: 'desc' }, { id: 'desc' }], skip: (page - 1) * pageSize, take: pageSize }),
+  ])
 
   return { data: data.map(toLog), total, page, pageSize }
 }
 
 export async function getLogServices() {
-  const cutoff = new Date(Math.max(logRetentionCutoffUtc().getTime(), Date.now() - DEFAULT_QUERY_WINDOW_MS))
+  const { logsDays } = await getRetentionSettings()
+  const cutoff = new Date(Math.max(startOfShanghaiTodayUtc().getTime() - (logsDays - 1) * DAY_MS, Date.now() - DEFAULT_QUERY_WINDOW_MS))
   const [logRows, containers] = await Promise.all([
     prisma.appLog.findMany({ where: { timestamp: { gte: cutoff } }, distinct: ['service'], select: { service: true }, orderBy: { service: 'asc' }, take: 500 }),
     prisma.hostContainer.findMany({ where: { isCurrent: true }, select: { name: true }, orderBy: { name: 'asc' }, take: 500 }),
@@ -172,7 +177,8 @@ function shouldStoreLog(log: AgentLogInput) {
 
 export async function ingestAgentLogs(hostId: string, logs: AgentLogInput[]) {
   const now = new Date()
-  const cutoff = logRetentionCutoffUtc(now)
+  const { logsDays } = await getRetentionSettings()
+  const cutoff = new Date(startOfShanghaiTodayUtc(now).getTime() - (logsDays - 1) * DAY_MS)
   const latestAllowed = new Date(now.getTime() + MAX_FUTURE_LOG_MS)
   const rows = logs.filter(shouldStoreLog).map((log, index) => {
     const timestamp = log.timestamp ? new Date(log.timestamp) : now

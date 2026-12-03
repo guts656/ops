@@ -57,8 +57,8 @@ export const useSelfHealingStore = create((set, get) => ({
     const copied = await copySelfHealingRule(rule.id)
     set((state) => ({ rules: [copied, ...state.rules] }))
   },
-  async evaluateRule(ruleId) {
-    const execution = await evaluateSelfHealingRule(ruleId)
+  async evaluateRule(ruleId, values = {}) {
+    const execution = await evaluateSelfHealingRule(ruleId, values)
     const [rules, history] = await Promise.all([getSelfHealingRules(), getSelfHealingHistory()])
     set({ rules, history })
     return execution

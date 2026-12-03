@@ -1,9 +1,10 @@
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
-import { Alert, AutoComplete, Button, Card, Col, Descriptions, Form, Input, InputNumber, Row, Select, Space, Switch, Tooltip, Typography, message } from 'antd'
+import { Alert, AutoComplete, Button, Card, Col, Descriptions, Form, Input, InputNumber, Modal, Popconfirm, Row, Select, Space, Switch, Table, Tooltip, Typography, message } from 'antd'
 import { useCallback, useEffect, useState } from 'react'
 import { getDashboardData } from '../api/dashboard'
 import { getErrorMessage } from '../api/http'
-import { getDashboardTradingSessionSettings, getOutboundNotificationSettings, getServiceHealthSettings, saveDashboardTradingSessionSettings, saveOutboundNotificationSettings, saveServiceHealthSettings, testOutboundNotification } from '../api/settings'
+import { getPlaneIntegrationStatus } from '../api/externalChanges'
+import { createWebhookCredential, getDashboardTradingSessionSettings, getOutboundNotificationSettings, getPlatformStatus, getRetentionSettings, getServiceHealthSettings, listWebhookCredentials, revokeWebhookCredential, saveDashboardTradingSessionSettings, saveOutboundNotificationSettings, saveRetentionSettings, saveServiceHealthSettings, testOutboundNotification } from '../api/settings'
 import PermissionGate from '../components/auth/PermissionGate'
 import { PERMISSIONS } from '../config/permissions'
 import { useAppStore } from '../stores/appStore'
@@ -51,6 +52,8 @@ export default function Settings() {
   const [form] = Form.useForm()
   const [tradingForm] = Form.useForm()
   const [healthForm] = Form.useForm()
+  const [retentionForm] = Form.useForm()
+  const [webhookForm] = Form.useForm()
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [testingChannel, setTestingChannel] = useState('')
@@ -60,6 +63,19 @@ export default function Settings() {
   const [healthLoading, setHealthLoading] = useState(false)
   const [healthSaving, setHealthSaving] = useState(false)
   const [serviceOptions, setServiceOptions] = useState([])
+  const [retentionSaving, setRetentionSaving] = useState(false)
+  const [platformStatus, setPlatformStatus] = useState(null)
+  const [webhookCredentials, setWebhookCredentials] = useState([])
+  const [createdWebhookToken, setCreatedWebhookToken] = useState('')
+  const [planeStatus, setPlaneStatus] = useState(null)
+
+  useEffect(() => {
+    void getRetentionSettings().then((values) => retentionForm.setFieldsValue(values)).catch((error) => message.error(getErrorMessage(error, '加载数据保留策略失败')))
+    if (hasPermission(PERMISSIONS.SETTINGS_VIEW)) {
+      void getPlatformStatus().then(setPlatformStatus).catch((error) => message.error(getErrorMessage(error, '加载平台状态失败')))
+      void listWebhookCredentials().then(setWebhookCredentials).catch((error) => message.error(getErrorMessage(error, '加载 Webhook 凭据失败')))
+    }
+  }, [retentionForm, hasPermission])
 
   const loadSettings = async () => {
     setLoading(true)
@@ -80,6 +96,7 @@ export default function Settings() {
         if (mounted) form.setFieldsValue(settings)
       })
       .catch((error) => message.error(getErrorMessage(error, '加载全局告警通知设置失败')))
+    void getPlaneIntegrationStatus().then(setPlaneStatus).catch(() => setPlaneStatus(null))
     return () => { mounted = false }
   }, [form])
 
@@ -178,6 +195,52 @@ export default function Settings() {
         <Typography.Title level={3}>设置</Typography.Title>
         <Typography.Paragraph type="secondary">平台基础偏好、全局告警通知和运行信息。</Typography.Paragraph>
       </Card>
+
+      <Card title="数据保留策略">
+        <Form form={retentionForm} layout="inline" initialValues={{ logsDays: 7, metricsDays: 30, resolvedAlertsDays: 90 }} disabled={!canManage} onFinish={async (values) => {
+          setRetentionSaving(true)
+          try {
+            retentionForm.setFieldsValue(await saveRetentionSettings(values))
+            message.success('数据保留策略已保存')
+          } catch (error) { message.error(getErrorMessage(error, '保存数据保留策略失败')) }
+          finally { setRetentionSaving(false) }
+        }}>
+          <Form.Item name="logsDays" label="日志（天）" rules={[{ required: true }]}><InputNumber min={1} max={3650} /></Form.Item>
+          <Form.Item name="metricsDays" label="时序数据（天）" rules={[{ required: true }]}><InputNumber min={1} max={3650} /></Form.Item>
+          <Form.Item name="resolvedAlertsDays" label="已解决告警（天）" rules={[{ required: true }]}><InputNumber min={1} max={3650} /></Form.Item>
+          <PermissionGate permission={PERMISSIONS.SETTINGS_MANAGE}><Button type="primary" htmlType="submit" loading={retentionSaving}>保存</Button></PermissionGate>
+        </Form>
+      </Card>
+
+      <PermissionGate permission={PERMISSIONS.SETTINGS_VIEW}>
+        <Card title="入站 Webhook 凭据">
+          <PermissionGate permission={PERMISSIONS.SETTINGS_MANAGE}>
+            <Form form={webhookForm} layout="inline" onFinish={async (values) => {
+              try {
+                const created = await createWebhookCredential(values)
+                setCreatedWebhookToken(created.token)
+                setWebhookCredentials(await listWebhookCredentials())
+                webhookForm.resetFields()
+              } catch (error) { message.error(getErrorMessage(error, '创建 Webhook 凭据失败')) }
+            }}>
+              <Form.Item name="source" label="来源" rules={[{ required: true }]}><Select style={{ width: 150 }} options={['prometheus', 'zabbix', 'grafana', 'auto', 'generic'].map((value) => ({ value, label: value }))} /></Form.Item>
+              <Form.Item name="label" label="名称" rules={[{ required: true }]}><Input maxLength={80} placeholder="接入系统或用途" /></Form.Item>
+              <Button type="primary" htmlType="submit">创建 Token</Button>
+            </Form>
+          </PermissionGate>
+          <Table style={{ marginTop: 16 }} size="small" rowKey="id" dataSource={webhookCredentials} pagination={{ pageSize: 10 }} columns={[
+            { title: '来源', dataIndex: 'source' }, { title: '名称', dataIndex: 'label' },
+            { title: '创建时间', dataIndex: 'createdAt', render: (value) => new Date(value).toLocaleString() },
+            { title: '最近使用', dataIndex: 'lastUsedAt', render: (value) => value ? new Date(value).toLocaleString() : '-' },
+            { title: '状态', dataIndex: 'revokedAt', render: (value) => value ? '已撤销' : '有效' },
+            { title: '操作', render: (_, row) => row.revokedAt ? null : <PermissionGate permission={PERMISSIONS.SETTINGS_MANAGE}><Popconfirm title="撤销该 Webhook Token？" onConfirm={async () => { try { await revokeWebhookCredential(row.id); setWebhookCredentials(await listWebhookCredentials()) } catch (error) { message.error(getErrorMessage(error, '撤销失败')) } }}><Button danger size="small">撤销</Button></Popconfirm></PermissionGate> },
+          ]} />
+        </Card>
+      </PermissionGate>
+      <Modal title="新 Webhook Token" open={Boolean(createdWebhookToken)} onOk={() => setCreatedWebhookToken('')} onCancel={() => setCreatedWebhookToken('')} okText="已保存" cancelButtonProps={{ style: { display: 'none' } }}>
+        <Typography.Text copyable code>{createdWebhookToken}</Typography.Text>
+        <Typography.Paragraph type="secondary">Token 仅显示一次。调用入站 Webhook 时放入 X-Webhook-Token 请求头。</Typography.Paragraph>
+      </Modal>
 
       <Card title="全局告警通知" loading={loading} extra={<Button onClick={loadSettings}>刷新</Button>}>
         <Alert
@@ -363,6 +426,40 @@ export default function Settings() {
           <Descriptions.Item label="HTTP 封装">src/api/http.ts</Descriptions.Item>
         </Descriptions>
       </Card>
+      <PermissionGate permission={PERMISSIONS.SETTINGS_VIEW}>
+        <Card title="平台运行状态" extra={<Button onClick={() => void getPlatformStatus().then(setPlatformStatus).catch((error) => message.error(getErrorMessage(error, '刷新平台状态失败')))}>刷新</Button>}>
+          {platformStatus && <>
+            <Descriptions bordered size="small" column={{ xs: 1, sm: 2, lg: 4 }}>
+              <Descriptions.Item label="状态">{platformStatus.status}</Descriptions.Item>
+              <Descriptions.Item label="运行时长">{Math.floor(platformStatus.uptimeSeconds / 3600)} 小时</Descriptions.Item>
+              <Descriptions.Item label="进程内存">{platformStatus.memoryRssMb} MB</Descriptions.Item>
+              <Descriptions.Item label="数据库">{platformStatus.databaseSizeMb} MB</Descriptions.Item>
+              <Descriptions.Item label="日志">{platformStatus.counts.logs}</Descriptions.Item>
+              <Descriptions.Item label="时序点">{platformStatus.counts.metrics}</Descriptions.Item>
+              <Descriptions.Item label="告警">{platformStatus.counts.alerts}</Descriptions.Item>
+              <Descriptions.Item label="执行中任务">{platformStatus.counts.pendingJobs}</Descriptions.Item>
+            </Descriptions>
+            <Typography.Title level={5} style={{ marginTop: 20 }}>定时任务</Typography.Title>
+            <Table size="small" rowKey="key" pagination={false} dataSource={platformStatus.tasks ?? []} columns={[
+              { title: '任务', dataIndex: 'name' }, { title: '状态', dataIndex: 'health' },
+              { title: '成功 / 失败', render: (_, row) => `${row.runCount - row.failureCount} / ${row.failureCount}` },
+              { title: '最近成功', dataIndex: 'lastSucceededAt', render: (value) => value ? new Date(value).toLocaleString() : '-' },
+              { title: '最近错误', dataIndex: 'lastError', render: (value) => value || '-' },
+            ]} />
+          </>}
+        </Card>
+      </PermissionGate>
+      <PermissionGate permission={PERMISSIONS.SETTINGS_VIEW}>
+        <Card title="Plane 变更单集成">
+          {planeStatus ? <Descriptions column={1} bordered>
+            <Descriptions.Item label="连接状态"><Typography.Text>{planeStatus.enabled ? '已配置' : '未配置'}</Typography.Text></Descriptions.Item>
+            <Descriptions.Item label="API 地址">{planeStatus.baseUrl}</Descriptions.Item>
+            <Descriptions.Item label="Workspace">{planeStatus.workspaceSlug || '-'}</Descriptions.Item>
+            <Descriptions.Item label="项目 ID">{planeStatus.projectId || '按变更单所属项目解析'}</Descriptions.Item>
+            <Descriptions.Item label="Webhook 签名">{planeStatus.hasWebhookSecret ? '已配置' : '未配置'}</Descriptions.Item>
+          </Descriptions> : <Typography.Text type="secondary">无法读取 Plane 集成状态，请检查后端配置。</Typography.Text>}
+        </Card>
+      </PermissionGate>
     </Space>
   )
 }

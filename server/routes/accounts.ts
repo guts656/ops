@@ -15,7 +15,7 @@ const roleSchema = z.enum(['admin', 'sre', 'auditor', 'viewer']) as z.ZodType<Ro
 
 const createAccountSchema = z.object({
   username: z.string().trim().min(2),
-  password: z.string().min(8),
+  password: z.string().min(12),
   displayName: z.string().trim().min(1),
   role: roleSchema,
   title: z.string().trim().min(1),
@@ -32,7 +32,7 @@ const updateAccountSchema = z.object({
 })
 
 const enabledSchema = z.object({ enabled: z.boolean() })
-const resetPasswordSchema = z.object({ password: z.string().min(8) })
+const resetPasswordSchema = z.object({ password: z.string().min(12) })
 const router = Router()
 
 router.use(authenticate)

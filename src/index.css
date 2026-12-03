@@ -35,6 +35,26 @@ body {
     #0a0e27;
 }
 
+.app-layout > .ant-layout {
+  min-width: 0;
+}
+
+.mobile-nav-toggle {
+  display: none;
+}
+
+.mobile-nav-drawer .ant-drawer-body {
+  padding: 8px 0;
+}
+
+.mobile-nav-drawer .ant-menu {
+  background: transparent;
+}
+
+.capacity-mobile-list {
+  display: none;
+}
+
 .app-sider {
   border-right: 1px solid #27304f;
   box-shadow: 16px 0 40px rgba(0, 0, 0, 0.22);
@@ -267,6 +287,29 @@ body {
 }
 
 @media (max-width: 768px) {
+  .capacity-desktop-table {
+    display: none;
+  }
+
+  .capacity-mobile-list {
+    display: grid;
+    gap: 12px;
+  }
+
+  .capacity-mobile-item {
+    padding: 14px;
+    border: 1px solid #344252;
+    border-radius: 6px;
+    background: #171d33;
+  }
+
+  .capacity-mobile-metric {
+    display: flex;
+    flex: 1 1 72px;
+    flex-direction: column;
+    min-width: 72px;
+  }
+
   .ai-chat-layout {
     grid-template-columns: 1fr;
   }
@@ -670,6 +713,73 @@ body {
   font-size: 13px;
   line-height: 1.7;
   white-space: pre-wrap;
+}
+
+.approval-center-hero {
+  position: relative;
+  overflow: hidden;
+  border-color: rgba(22, 119, 255, 0.42);
+  background:
+    linear-gradient(120deg, rgba(12, 24, 53, 0.96), rgba(18, 31, 55, 0.9)),
+    radial-gradient(circle at 84% 20%, rgba(19, 194, 194, 0.16), transparent 34%);
+}
+
+.approval-center-hero::after {
+  position: absolute;
+  right: -90px;
+  bottom: -130px;
+  width: 300px;
+  height: 300px;
+  border: 1px solid rgba(97, 218, 251, 0.18);
+  border-radius: 50%;
+  box-shadow: 0 0 0 28px rgba(97, 218, 251, 0.035), 0 0 0 56px rgba(97, 218, 251, 0.025);
+  content: '';
+}
+
+.approval-center-hero .ant-card-body {
+  position: relative;
+  z-index: 1;
+}
+
+.approval-eyebrow {
+  color: #61dafb;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+}
+
+.approval-updated {
+  font-size: 12px;
+}
+
+.approval-metric-card {
+  min-height: 112px;
+}
+
+.approval-metric-card .ant-statistic-content {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.approval-metric-card .ant-statistic-content-prefix {
+  color: #61dafb;
+  font-size: 18px;
+}
+
+.approval-queue-toolbar {
+  margin-bottom: 20px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid rgba(71, 85, 105, 0.48);
+}
+
+.approval-queue-card .ant-table-wrapper + .ant-table-wrapper,
+.approval-table-spaced {
+  margin-top: 24px;
+}
+
+.approval-shortcut-label {
+  margin-left: 2px;
 }
 
 .audit-hash {
@@ -1213,12 +1323,59 @@ body {
 }
 
 @media (max-width: 768px) {
+  .app-sider,
+  .desktop-nav-toggle {
+    display: none !important;
+  }
+
+  .mobile-nav-toggle {
+    display: inline-flex;
+  }
+
   .app-header {
     height: auto;
-    align-items: flex-start;
-    gap: 12px;
-    padding: 16px;
-    flex-direction: column;
+    min-height: 64px;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px;
+    flex-direction: row;
+  }
+
+  .app-header > .ant-space:first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .app-header > .ant-space:first-child > .ant-space-item:last-child {
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .app-header h3.ant-typography {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .approval-shortcut-label {
+    display: none;
+  }
+
+  .app-header h3.ant-typography {
+    font-size: 18px;
+    margin: 0 !important;
+  }
+
+  .app-header .header-subtitle,
+  .app-header .header-data-source,
+  .app-header .user-chip-name,
+  .app-header .ant-tag {
+    display: none;
+  }
+
+  .app-header .user-avatar {
+    width: 32px;
+    height: 32px;
   }
 
   .app-content {

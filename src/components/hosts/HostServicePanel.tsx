@@ -27,13 +27,14 @@ interface Props {
   onStop?: (service: HostServiceItem) => void
   onRestart?: (service: HostServiceItem) => void
   onIgnore?: (service: HostServiceItem) => void
+  onDelete?: (service: HostServiceItem) => void
 }
 
 function isHealthy(status: string) {
   return healthyStatuses.has(String(status).toLowerCase())
 }
 
-export default function HostServicePanel({ services = [], onStart, onStop, onRestart, onIgnore }: Props) {
+export default function HostServicePanel({ services = [], onStart, onStop, onRestart, onIgnore, onDelete }: Props) {
   const columns: ColumnsType<HostServiceItem> = [
     { title: '服务', dataIndex: 'name', render: (value) => <Typography.Text strong>{value}</Typography.Text> },
     { title: '状态', dataIndex: 'status', width: 120, render: (value) => <Tag color={statusColor[String(value)] || statusColor[String(value).toLowerCase()] || 'blue'}>{value}</Tag> },
@@ -57,6 +58,7 @@ export default function HostServicePanel({ services = [], onStart, onStop, onRes
             >
               <Button type="link">忽略服务</Button>
             </Popconfirm>
+            {onDelete && <Popconfirm title="删除平台服务记录？" description="Agent 后续上报时可能重新创建该记录。" onConfirm={() => onDelete(record)}><Button type="link" danger>删除记录</Button></Popconfirm>}
           </Space>
         </PermissionGate>
       ),

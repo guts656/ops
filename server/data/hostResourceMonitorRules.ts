@@ -1,18 +1,18 @@
 import type { Prisma } from '../../src/generated/prisma/client'
 import { prisma } from '../db/prisma'
+import { resolveAlert } from './alerts'
 import { ingestAlert } from '../services/alertIngestionService'
+import { sendMonitorNotifications } from '../services/outboundNotificationService'
 import { shanghaiTime } from '../utils/time'
 import type { HostResourceMetric, HostResourceMonitorAlertRecord, HostResourceMonitorNotification, HostResourceMonitorRule, HostResourceMonitorRuleInput, LogMonitorTimeRange } from '../../src/types/hostResourceMonitor'
 
 type RuleRow = NonNullable<Awaited<ReturnType<typeof prisma.hostResourceMonitorRule.findFirst>>>
 type AlertRow = NonNullable<Awaited<ReturnType<typeof prisma.hostResourceMonitorAlert.findFirst>>>
-type HostTarget = { id: string; ip: string; hostname: string; group: string; tags: string[]; cpu: number; memory: number; disk: number }
-type SustainedMetricState = { matched: boolean; value: number; sampledAt: Date; windowStart?: Date; sampleCount?: number }
+type HostTarget = { id: string; ip: string; hostname: string; group: string; cpu: number; memory: number; disk: number }
 
 const weekdayMap = [7, 1, 2, 3, 4, 5, 6]
 const metricLabels: Record<HostResourceMetric, string> = { cpu: 'CPU', memory: '内存', disk: '磁盘' }
 const allowedMetrics = new Set<HostResourceMetric>(['cpu', 'memory', 'disk'])
-const SUSTAINED_SAMPLE_GRACE_MS = 90_000
 
 function nowText(date = new Date()) {
   return shanghaiTime(date)
@@ -42,7 +42,10 @@ function normalizeHolidays(values: string[] | undefined) {
 
 function notificationValue(value: unknown): HostResourceMonitorNotification {
   const notification = value as Partial<HostResourceMonitorNotification> | undefined
+  const channels = Array.isArray(notification?.channels) ? notification.channels.filter((channel) => ['站内告警', '企业微信', '钉钉'].includes(channel)) : ['站内告警']
   return {
+    channels: channels.length ? channels as HostResourceMonitorNotification['channels'] : ['站内告警'],
+    webhookUrl: notification?.webhookUrl || undefined,
     receivers: notification?.receivers || undefined,
   }
 }
@@ -59,7 +62,6 @@ function toRule(rule: RuleRow): HostResourceMonitorRule {
     hostGroup: rule.hostGroup || undefined,
     metrics: rule.metrics.filter((metric) => allowedMetrics.has(metric as HostResourceMetric)) as HostResourceMetric[],
     threshold: rule.threshold,
-    durationMinutes: rule.durationMinutes ?? 1,
     cooldownMinutes: rule.cooldownMinutes,
     alertLevel: rule.alertLevel as HostResourceMonitorRule['alertLevel'],
     daysOfWeek: rule.daysOfWeek,
@@ -122,7 +124,6 @@ function ruleData(input: HostResourceMonitorRuleInput) {
     hostGroup: hostScope.hostGroup,
     metrics: normalizeMetrics(input.metrics),
     threshold: clampInt(input.threshold, 80, 1, 100),
-    durationMinutes: clampInt(input.durationMinutes, 1, 1, 1440),
     cooldownMinutes: clampInt(input.cooldownMinutes, 30, 1, 1440),
     alertLevel: input.alertLevel ?? '警告',
     daysOfWeek: Array.from(new Set((input.daysOfWeek ?? []).filter((day) => Number.isInteger(day) && day >= 1 && day <= 7))).sort(),
@@ -149,11 +150,6 @@ function isRuleActive(rule: HostResourceMonitorRule, date = new Date()) {
   return true
 }
 
-function inCooldown(rule: HostResourceMonitorRule, date = new Date()) {
-  if (!rule.lastTriggeredAt) return false
-  return date.getTime() - new Date(rule.lastTriggeredAt).getTime() < rule.cooldownMinutes * 60_000
-}
-
 function ruleMatchesHost(rule: HostResourceMonitorRule, host: HostTarget) {
   const scope = rule.hostScope ?? (rule.hostId ? 'single' : 'all')
   if (scope === 'all') return true
@@ -164,36 +160,6 @@ function ruleMatchesHost(rule: HostResourceMonitorRule, host: HostTarget) {
 
 function serviceText(host: HostTarget) {
   return `${host.hostname || host.ip} (${host.ip})`
-}
-
-async function getSustainedMetricState(rule: HostResourceMonitorRule, host: HostTarget, metric: HostResourceMetric, date: Date): Promise<SustainedMetricState> {
-  const durationMinutes = Math.max(1, rule.durationMinutes ?? 1)
-  if (durationMinutes <= 1) {
-    const value = host[metric]
-    return { matched: value >= rule.threshold, value, sampledAt: date, sampleCount: 1 }
-  }
-
-  const windowStart = new Date(date.getTime() - durationMinutes * 60_000)
-  const points = await prisma.hostResourcePoint.findMany({
-    where: { hostId: host.id, sampledAt: { gte: windowStart, lte: date } },
-    orderBy: { sampledAt: 'asc' },
-    select: { sampledAt: true, cpu: true, memory: true, disk: true },
-  })
-  if (!points.length) return { matched: false, value: host[metric], sampledAt: date, windowStart, sampleCount: 0 }
-
-  const earliest = points[0]
-  const latest = points[points.length - 1]
-  const latestValue = latest[metric]
-  const latestFresh = date.getTime() - latest.sampledAt.getTime() <= SUSTAINED_SAMPLE_GRACE_MS
-  const windowCovered = earliest.sampledAt.getTime() <= windowStart.getTime() + SUSTAINED_SAMPLE_GRACE_MS
-  const allAboveThreshold = points.every((point) => point[metric] >= rule.threshold)
-  return {
-    matched: latestFresh && windowCovered && allAboveThreshold,
-    value: latestValue,
-    sampledAt: latest.sampledAt,
-    windowStart,
-    sampleCount: points.length,
-  }
 }
 
 export async function listHostResourceMonitorRules() {
@@ -220,17 +186,68 @@ export async function deleteHostResourceMonitorRule(id: string) {
   await prisma.hostResourceMonitorRule.delete({ where: { id } })
 }
 
-export async function listHostResourceMonitorAlerts(ruleId?: string) {
-  const records = await prisma.hostResourceMonitorAlert.findMany({ where: { ruleId }, orderBy: { createdAt: 'desc' }, take: 100 })
+export async function listHostResourceMonitorAlerts(ruleId?: string, hostId?: string) {
+  const records = await prisma.hostResourceMonitorAlert.findMany({ where: { ruleId, hostId }, orderBy: { createdAt: 'desc' }, take: 100 })
   return records.map(toAlertRecord)
 }
 
-async function triggerMetricAlert(rule: HostResourceMonitorRule, host: HostTarget, metric: HostResourceMetric, value: number, sampledAt: Date, state?: SustainedMetricState) {
+function metricFingerprint(rule: HostResourceMonitorRule, host: HostTarget, metric: HostResourceMetric) {
+  return `host-resource:${rule.id}:${host.id}:${metric}`
+}
+
+async function metricInCooldown(rule: HostResourceMonitorRule, host: HostTarget, metric: HostResourceMetric, sampledAt: Date) {
+  const fingerprint = metricFingerprint(rule, host, metric)
+  const activeAlert = await prisma.alert.findFirst({
+    where: { fingerprint, status: { not: '已解决' } },
+    select: { id: true },
+  })
+  if (!activeAlert) return false
+  const latest = await prisma.hostResourceMonitorAlert.findFirst({
+    where: { ruleId: rule.id, hostId: host.id, metric },
+    orderBy: { sampledAt: 'desc' },
+    select: { sampledAt: true },
+  })
+  if (!latest) return false
+  return sampledAt.getTime() - latest.sampledAt.getTime() < rule.cooldownMinutes * 60_000
+}
+
+async function resolveMetricAlert(rule: HostResourceMonitorRule, host: HostTarget, metric: HostResourceMetric, value: number, sampledAt: Date) {
+  const fingerprint = metricFingerprint(rule, host, metric)
+  const alert = await prisma.alert.findFirst({
+    where: { fingerprint, status: { not: '已解决' } },
+    orderBy: { updatedAt: 'desc' },
+  })
+  if (!alert) return false
+
+  const metadata = alert.metadata && typeof alert.metadata === 'object' && !Array.isArray(alert.metadata)
+    ? alert.metadata as Record<string, unknown>
+    : {}
+  await prisma.alert.update({
+    where: { id: alert.id },
+    data: {
+      metadata: {
+        ...metadata,
+        recoveredAfterResolve: true,
+        recovery: {
+          hostId: host.id,
+          hostIp: host.ip,
+          hostname: host.hostname,
+          metric,
+          value,
+          threshold: rule.threshold,
+          recoveredAt: sampledAt.toISOString(),
+          reason: 'resource_below_threshold',
+        },
+      } as Prisma.InputJsonValue,
+    },
+  })
+  await resolveAlert(alert.id, '主机资源监控')
+  return true
+}
+
+async function triggerMetricAlert(rule: HostResourceMonitorRule, host: HostTarget, metric: HostResourceMetric, value: number, sampledAt: Date) {
   const label = metricLabels[metric]
-  const durationMinutes = Math.max(1, rule.durationMinutes ?? 1)
-  const content = durationMinutes > 1
-    ? `${label} 使用率已持续 ${durationMinutes} 分钟不低于 ${rule.threshold}%，最新值 ${value}%。窗口：${nowText(state?.windowStart ?? new Date(sampledAt.getTime() - durationMinutes * 60_000))} ~ ${nowText(sampledAt)}。`
-    : `${label} 使用率 ${value}%，达到阈值 ${rule.threshold}%。`
+  const content = `${host.hostname || host.ip} ${label} 使用率 ${value}%，达到阈值 ${rule.threshold}%。`
   const result = await ingestAlert({
     level: rule.alertLevel,
     time: nowText(sampledAt),
@@ -241,57 +258,81 @@ async function triggerMetricAlert(rule: HostResourceMonitorRule, host: HostTarge
     source: '主机资源监控',
     relatedType: 'host_resource_monitor_rule',
     relatedId: rule.id,
-    fingerprint: `host-resource:${rule.id}:${host.id}:${metric}`,
-    metadata: { ruleId: rule.id, ruleName: rule.name, hostId: host.id, sourceHostId: host.id, hostname: host.hostname, ip: host.ip, hostIp: host.ip, group: host.group, tags: host.tags || [], metric, actualValue: value, threshold: rule.threshold, durationMinutes, windowStart: state?.windowStart?.toISOString(), sampleCount: state?.sampleCount, sampledAt: sampledAt.toISOString() },
+    fingerprint: metricFingerprint(rule, host, metric),
+    outboundNotification: { channels: ['站内告警'] },
+    metadata: { ruleId: rule.id, ruleName: rule.name, hostId: host.id, sourceHostId: host.id, hostname: host.hostname, ip: host.ip, metric, actualValue: value, threshold: rule.threshold, sampledAt: sampledAt.toISOString() },
   })
-  const notificationResults = result.notificationResults ?? []
+  if (!result.alert) return false
+  const notificationResults = await sendMonitorNotifications({ ruleNotification: rule.notification, content: `【${rule.alertLevel}】${rule.name}\n${content}\n主机：${serviceText(host)}\n时间：${nowText(sampledAt)}` })
   await prisma.$transaction([
-    ...(result.alert ? [prisma.hostResourceMonitorAlert.create({ data: { ruleId: rule.id, alertId: result.alert.id, hostId: host.id, metric, value, threshold: rule.threshold, sampledAt, notificationResults } })] : []),
+    prisma.hostResourceMonitorAlert.create({ data: { ruleId: rule.id, alertId: result.alert.id, hostId: host.id, metric, value, threshold: rule.threshold, sampledAt, notificationResults } }),
     prisma.hostResourceMonitorRule.update({ where: { id: rule.id }, data: { lastTriggeredAt: sampledAt, lastEvaluatedAt: sampledAt, triggerCount: { increment: 1 } } }),
   ])
+  return true
+}
+
+type MetricEvaluation = { triggered: number; resolved: number }
+
+async function evaluateRuleMetrics(rule: HostResourceMonitorRule, host: HostTarget, sampledAt: Date): Promise<MetricEvaluation> {
+  let triggered = 0
+  let resolved = 0
+  for (const metric of rule.metrics) {
+    const value = host[metric]
+    if (!Number.isFinite(value)) continue
+    if (value >= rule.threshold) {
+      if (await metricInCooldown(rule, host, metric, sampledAt)) continue
+      if (await triggerMetricAlert(rule, host, metric, value, sampledAt)) triggered++
+    } else if (await resolveMetricAlert(rule, host, metric, value, sampledAt)) {
+      resolved++
+    }
+  }
+  return { triggered, resolved }
 }
 
 export async function evaluateHostResourceMonitorRule(rule: HostResourceMonitorRule, date = new Date()) {
   if (!rule.enabled) return { rule, evaluated: 0, triggered: 0, skippedReason: '规则已停用' }
   if (!isRuleActive(rule, date)) return { rule, evaluated: 0, triggered: 0, skippedReason: '不在生效周期内' }
-  if (inCooldown(rule, date)) return { rule, evaluated: 0, triggered: 0, skippedReason: '处于冷却期' }
-  const hosts = await prisma.host.findMany({ select: { id: true, ip: true, hostname: true, group: true, tags: true, cpu: true, memory: true, disk: true } })
+  const hosts = await prisma.host.findMany({ select: { id: true, ip: true, hostname: true, group: true, cpu: true, memory: true, disk: true } })
   let evaluated = 0
   let triggered = 0
+  let resolved = 0
   for (const host of hosts) {
     if (!ruleMatchesHost(rule, host)) continue
     evaluated++
-    for (const metric of rule.metrics) {
-      const state = await getSustainedMetricState(rule, host, metric, date)
-      if (state.matched) {
-        await triggerMetricAlert(rule, host, metric, state.value, state.sampledAt, state)
-        triggered++
-      }
-    }
+    const result = await evaluateRuleMetrics(rule, host, date)
+    triggered += result.triggered
+    resolved += result.resolved
   }
   await prisma.hostResourceMonitorRule.update({ where: { id: rule.id }, data: { lastEvaluatedAt: date } })
-  return { rule, evaluated, triggered }
+  return { rule, evaluated, triggered, resolved }
 }
 
-export async function evaluateHostResourceMonitorRulesForHost(hostId: string, sampledAt = new Date()) {
-  const host = await prisma.host.findUnique({ where: { id: hostId }, select: { id: true, ip: true, hostname: true, group: true, tags: true, cpu: true, memory: true, disk: true } })
+type HostEvaluationResult = Array<{ rule: HostResourceMonitorRule; evaluated: number; triggered: number; resolved: number; skippedReason?: string }>
+const hostEvaluationQueue = new Map<string, Promise<HostEvaluationResult>>()
+
+async function evaluateHostResourceMonitorRulesForHostInternal(hostId: string, sampledAt: Date): Promise<HostEvaluationResult> {
+  const host = await prisma.host.findUnique({ where: { id: hostId }, select: { id: true, ip: true, hostname: true, group: true, cpu: true, memory: true, disk: true } })
   if (!host) return []
   const rules = (await prisma.hostResourceMonitorRule.findMany({ where: { enabled: true } })).map(toRule)
-  const results: Array<{ rule: HostResourceMonitorRule; evaluated: number; triggered: number; skippedReason?: string }> = []
+  const results: HostEvaluationResult = []
   for (const rule of rules) {
     if (!ruleMatchesHost(rule, host)) continue
-    if (!isRuleActive(rule, sampledAt)) { results.push({ rule, evaluated: 0, triggered: 0, skippedReason: '不在生效周期内' }); continue }
-    if (inCooldown(rule, sampledAt)) { results.push({ rule, evaluated: 0, triggered: 0, skippedReason: '处于冷却期' }); continue }
-    let triggered = 0
-    for (const metric of rule.metrics) {
-      const state = await getSustainedMetricState(rule, host, metric, sampledAt)
-      if (state.matched) {
-        await triggerMetricAlert(rule, host, metric, state.value, state.sampledAt, state)
-        triggered++
-      }
-    }
+    if (!isRuleActive(rule, sampledAt)) { results.push({ rule, evaluated: 0, triggered: 0, resolved: 0, skippedReason: '不在生效周期内' }); continue }
+    const evaluation = await evaluateRuleMetrics(rule, host, sampledAt)
     await prisma.hostResourceMonitorRule.update({ where: { id: rule.id }, data: { lastEvaluatedAt: sampledAt } })
-    results.push({ rule, evaluated: 1, triggered })
+    results.push({ rule, evaluated: 1, triggered: evaluation.triggered, resolved: evaluation.resolved })
   }
   return results
+}
+
+export function evaluateHostResourceMonitorRulesForHost(hostId: string, sampledAt = new Date()) {
+  const previous = hostEvaluationQueue.get(hostId)
+  const next = (previous ?? Promise.resolve([] as HostEvaluationResult))
+    .catch(() => [] as HostEvaluationResult)
+    .then(() => evaluateHostResourceMonitorRulesForHostInternal(hostId, sampledAt))
+  const tracked = next.finally(() => {
+    if (hostEvaluationQueue.get(hostId) === tracked) hostEvaluationQueue.delete(hostId)
+  })
+  hostEvaluationQueue.set(hostId, tracked)
+  return tracked
 }

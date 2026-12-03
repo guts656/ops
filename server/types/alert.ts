@@ -31,6 +31,8 @@ export interface AlertItem {
 }
 
 export interface AlertFilters {
+  page?: number
+  pageSize?: number
   level?: AlertLevel
   status?: AlertStatus
   service?: string

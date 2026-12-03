@@ -4,6 +4,7 @@ import { authenticate } from '../middleware/authenticate'
 import type { AuthRequest } from '../types/auth'
 import { signToken } from '../utils/jwt'
 import { verifyUser } from '../data/users'
+import { prisma } from '../db/prisma'
 
 const loginSchema = z.object({
   username: z.string().min(1),
@@ -16,8 +17,7 @@ const loginBlockMs = 15 * 60 * 1000
 const maxLoginFailures = 5
 
 function loginKey(req: AuthRequest, username: string) {
-  const forwarded = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim()
-  return `${forwarded || req.ip || req.socket.remoteAddress || 'unknown'}:${username.trim().toLowerCase()}`
+  return `${req.socket.remoteAddress || 'unknown'}:${username.trim().toLowerCase()}`
 }
 
 function isLoginBlocked(key: string) {
@@ -66,8 +66,11 @@ router.get('/me', authenticate, (req: AuthRequest, res) => {
   return res.json({ user: req.user })
 })
 
-router.post('/logout', authenticate, (_req, res) => {
-  return res.json({ success: true })
+router.post('/logout', authenticate, async (req: AuthRequest, res, next) => {
+  try {
+    await prisma.user.update({ where: { id: req.user!.id }, data: { tokenVersion: { increment: 1 } } })
+    return res.json({ success: true })
+  } catch (error) { next(error) }
 })
 
 export default router

@@ -6,6 +6,7 @@ interface FormValues {
   reason: string
   durationMode?: 'manual' | '30' | '60' | '120' | '240' | '480'
   customMinutes?: number
+  externalChangeKey?: string
 }
 
 interface Props {
@@ -22,14 +23,14 @@ export default function HostMaintenanceModal({ open, host, title, loading = fals
 
   useEffect(() => {
     if (!open) return
-    form.setFieldsValue({ reason: host?.maintenance.reason || '', durationMode: '60' })
+    form.setFieldsValue({ reason: host?.maintenance.reason || '', durationMode: '60', externalChangeKey: undefined })
   }, [form, host, open])
 
   async function handleOk() {
     const values = await form.validateFields()
     const minutes = values.durationMode === 'manual' ? values.customMinutes : Number(values.durationMode || 0)
     const until = minutes ? new Date(Date.now() + minutes * 60_000).toISOString() : undefined
-    await onSubmit({ enabled: true, reason: values.reason, until })
+    await onSubmit({ enabled: true, reason: values.reason, until, externalChangeKey: values.externalChangeKey?.trim() || undefined })
   }
 
   return (
@@ -38,6 +39,9 @@ export default function HostMaintenanceModal({ open, host, title, loading = fals
       <Form form={form} layout="vertical">
         <Form.Item name="reason" label="维护原因" rules={[{ required: true, message: '请输入维护原因' }]}>
           <Input.TextArea rows={3} placeholder="例如：变更发布、系统升级、网络割接" />
+        </Form.Item>
+        <Form.Item name="externalChangeKey" label="外部变更单（Plane）" extra="填写后，维护窗口会绑定该变更单，并在服务端校验其状态。">
+          <Input placeholder="例如 OPS-123" />
         </Form.Item>
         <Form.Item name="durationMode" label="维护时长">
           <Select

@@ -302,6 +302,39 @@ def collect_uptime_seconds():
     except Exception:
         return 0
 
+HARDWARE_CACHE = None
+HARDWARE_COLLECTED_AT = 0
+
+def collect_hardware():
+    global HARDWARE_CACHE, HARDWARE_COLLECTED_AT
+    if HARDWARE_CACHE and time.monotonic() - HARDWARE_COLLECTED_AT < 300:
+        return HARDWARE_CACHE
+    hardware = {'sampledAt': now_iso()}
+    try:
+        cpu_rows = subprocess.check_output(['lscpu', '-p=CORE,SOCKET'], text=True, timeout=10)
+        cores = set(line.strip() for line in cpu_rows.splitlines() if line and not line.startswith('#') and '-' not in line)
+        if cores:
+            hardware['cpuCores'] = len(cores)
+    except Exception:
+        pass
+    if os.cpu_count():
+        hardware['cpuThreads'] = os.cpu_count()
+    try:
+        for line in Path('/proc/meminfo').read_text().splitlines():
+            if line.startswith('MemTotal:'):
+                hardware['memoryTotalBytes'] = str(int(line.split()[1]) * 1024)
+        raw = subprocess.check_output(['lsblk', '-b', '-d', '-J', '-o', 'NAME,TYPE,SIZE'], text=True, timeout=10)
+        hardware['disks'] = [{'name': str(d['name']), 'sizeBytes': str(int(d['size']))} for d in json.loads(raw).get('blockdevices', []) if d.get('type') == 'disk' and int(d.get('size') or 0) > 0][:256]
+    except Exception:
+        pass
+    try:
+        raw = subprocess.check_output(['df', '-B1', '--output=target,size', '-x', 'tmpfs', '-x', 'devtmpfs', '-x', 'overlay', '-x', 'squashfs'], text=True, timeout=10)
+        hardware['volumes'] = [{'name': row.rsplit(None, 1)[0], 'sizeBytes': row.rsplit(None, 1)[1]} for row in raw.splitlines()[1:] if row.rsplit(None, 1)[-1].isdigit() and int(row.rsplit(None, 1)[-1]) > 0][:256]
+    except Exception:
+        pass
+    HARDWARE_CACHE, HARDWARE_COLLECTED_AT = hardware, time.monotonic()
+    return hardware
+
 def collect_metrics():
     return {
         'cpu': collect_cpu_percent(),
@@ -310,6 +343,7 @@ def collect_metrics():
         'hostname': os.uname().nodename,
         'osVersion': collect_os_version(),
         'uptimeSeconds': collect_uptime_seconds(),
+        'hardware': collect_hardware(),
         'sampledAt': now_iso(),
     }
 
@@ -1364,6 +1398,36 @@ function Get-UptimeSeconds($os) {
   } catch {}
   return 0
 }
+$script:hardwareCache = $null
+$script:hardwareCollectedAt = [datetime]::MinValue
+function Collect-Hardware {
+  if ($script:hardwareCache -and ((Get-Date) - $script:hardwareCollectedAt).TotalSeconds -lt 300) { return $script:hardwareCache }
+  $hardware = @{ sampledAt = (NowIso) }
+  try {
+    $processors = @(Get-OpsWmi 'Win32_Processor')
+    $cores = ($processors | Measure-Object -Property NumberOfCores -Sum).Sum
+    $threads = ($processors | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum
+    if ($cores -gt 0) { $hardware['cpuCores'] = [int]$cores }
+    if ($threads -gt 0) { $hardware['cpuThreads'] = [int]$threads }
+  } catch {}
+  try {
+    $computer = Get-OpsWmi 'Win32_ComputerSystem' | Select-Object -First 1
+    if ($computer.TotalPhysicalMemory -gt 0) { $hardware['memoryTotalBytes'] = ([uint64]$computer.TotalPhysicalMemory).ToString([Globalization.CultureInfo]::InvariantCulture) }
+  } catch {}
+  try {
+    $hardware['disks'] = @(Get-OpsWmi 'Win32_DiskDrive' | Where-Object { $_.Size -gt 0 } | Select-Object -First 256 | ForEach-Object {
+      @{ name = [string]$_.DeviceID; sizeBytes = ([uint64]$_.Size).ToString([Globalization.CultureInfo]::InvariantCulture) }
+    })
+  } catch {}
+  try {
+    $hardware['volumes'] = @(Get-OpsWmi 'Win32_LogicalDisk' | Where-Object { $_.DriveType -eq 3 -and $_.Size -gt 0 } | Select-Object -First 256 | ForEach-Object {
+      @{ name = [string]$_.DeviceID; sizeBytes = ([uint64]$_.Size).ToString([Globalization.CultureInfo]::InvariantCulture) }
+    })
+  } catch {}
+  $script:hardwareCache = $hardware
+  $script:hardwareCollectedAt = Get-Date
+  return $hardware
+}
 function Collect-Metrics {
   $cpuSamples = Get-OpsWmi 'Win32_Processor' | Where-Object { $null -ne $_.LoadPercentage }
   $cpu = if ($cpuSamples) { [math]::Round(($cpuSamples | Measure-Object -Property LoadPercentage -Average).Average) } else { 0 }
@@ -1375,7 +1439,7 @@ function Collect-Metrics {
   $diskInfo = Get-OpsWmi 'Win32_LogicalDisk' | Where-Object { $_.DeviceID -eq $systemDrive } | Select-Object -First 1
   $disk = if ($diskInfo -and $diskInfo.Size -gt 0) { [math]::Round((($diskInfo.Size - $diskInfo.FreeSpace) / $diskInfo.Size) * 100) } else { 0 }
   $uptime = Get-UptimeSeconds $os
-  @{ cpu = $cpu; memory = $memory; disk = $disk; hostname = $env:COMPUTERNAME; osVersion = "$($os.Caption) $($os.Version)"; uptimeSeconds = $uptime; sampledAt = NowIso }
+  @{ cpu = $cpu; memory = $memory; disk = $disk; hostname = $env:COMPUTERNAME; osVersion = "$($os.Caption) $($os.Version)"; uptimeSeconds = $uptime; sampledAt = NowIso; hardware = (Collect-Hardware) }
 }
 function Collect-Services {
   $serviceRows = @(Get-Service -ErrorAction Stop | Select-Object -First 500)
@@ -1517,6 +1581,8 @@ function Invoke-BatchFileJob($job) {
   $md5 = ''
   $preview = ''
   $contentBase64 = ''
+  $backupPath = ''
+  $backupCreated = $false
   $nl = [Environment]::NewLine
   try {
     if (Is-Blank $targetDirectory) { throw 'missing targetDirectory' }
@@ -1525,6 +1591,11 @@ function Invoke-BatchFileJob($job) {
       $contentBase64 = [string]$job.fileContentBase64
       $content = [Convert]::FromBase64String($contentBase64)
       New-Item -ItemType Directory -Force -Path $targetDirectory | Out-Null
+      if ([System.IO.File]::Exists($remotePath)) {
+        $backupPath = "$remotePath.ops-backup-$([string]$job.batchTargetId)"
+        Copy-Item -LiteralPath $remotePath -Destination $backupPath -Force
+        $backupCreated = $true
+      }
       [System.IO.File]::WriteAllBytes($remotePath, $content)
       $bytes = $content.Length
       $md5 = Get-FileMd5Hex $remotePath
@@ -1536,6 +1607,7 @@ function Invoke-BatchFileJob($job) {
       $exitCode = 0
       $summary = "Uploaded file to $remotePath, bytes $bytes, MD5 $md5"
       $stdout = "REMOTE_PATH=$remotePath" + $nl + "BYTES=$bytes" + $nl + "MD5=$md5"
+      if ($backupCreated) { $stdout = $stdout + $nl + "BACKUP_PATH=$backupPath" }
     } elseif ($action -eq 'compare_file' -or $action -eq 'download_file') {
       if (-not [System.IO.File]::Exists($remotePath)) { throw "file not found: $remotePath" }
       $info = New-Object System.IO.FileInfo($remotePath)
@@ -1562,7 +1634,7 @@ function Invoke-BatchFileJob($job) {
     $stderr = [string]$_.Exception.Message
     $summary = "Batch file operation failed: $stderr"
   }
-  $payload = @{ success = $success; summary = $summary; stdout = $stdout; stderr = $stderr; exitCode = $exitCode; remotePath = $remotePath; bytes = $bytes; md5 = $md5; preview = $preview }
+  $payload = @{ success = $success; summary = $summary; stdout = $stdout; stderr = $stderr; exitCode = $exitCode; remotePath = $remotePath; backupPath = $backupPath; bytes = $bytes; md5 = $md5; preview = $preview }
   if ($action -eq 'download_file' -and $success) { $payload.contentBase64 = $contentBase64 }
   Post-Json "/api/agent/hosts/$($config.hostId)/jobs/$($job.id)/result" $payload
 }

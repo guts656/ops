@@ -22,7 +22,6 @@ const ruleSchema = z.object({
   hostGroup: z.string().trim().optional(),
   metrics: z.array(z.enum(['cpu', 'memory', 'disk'])).min(1).max(3).optional(),
   threshold: z.coerce.number().int().min(1).max(100).optional(),
-  durationMinutes: z.coerce.number().int().positive().max(1440).optional(),
   cooldownMinutes: z.coerce.number().int().positive().max(1440).optional(),
   alertLevel: z.enum(['紧急', '严重', '警告', '提示']).optional(),
   daysOfWeek: z.array(z.coerce.number().int().min(1).max(7)).max(7).optional(),
@@ -30,6 +29,8 @@ const ruleSchema = z.object({
   holidayMode: z.enum(['ignore', 'include', 'exclude']).optional(),
   holidays: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(80).optional(),
   notification: z.object({
+    channels: z.array(z.enum(['站内告警', '企业微信', '钉钉'])).min(1).max(3),
+    webhookUrl: z.string().url().optional().or(z.literal('')),
     receivers: z.string().max(200).optional(),
   }).optional(),
 }).superRefine((value, ctx) => {
@@ -100,7 +101,10 @@ router.post('/rules/:id/evaluate', requirePermission(PERMISSIONS.LOGS_MANAGE), a
 
 router.get('/alerts', requirePermission(PERMISSIONS.LOGS_VIEW), async (req, res, next) => {
   try {
-    res.json({ data: await listHostResourceMonitorAlerts(typeof req.query.ruleId === 'string' ? req.query.ruleId : undefined) })
+    res.json({ data: await listHostResourceMonitorAlerts(
+      typeof req.query.ruleId === 'string' ? req.query.ruleId : undefined,
+      typeof req.query.hostId === 'string' ? req.query.hostId : undefined,
+    ) })
   } catch (error) {
     next(error)
   }

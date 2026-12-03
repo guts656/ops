@@ -7,11 +7,13 @@ import { requirePermission } from '../middleware/requirePermission'
 import type { AuthRequest } from '../types/auth'
 
 const inputSchema = z.object({
-  name: z.string().min(1).max(100), description: z.string().max(500).optional(), enabled: z.boolean().optional(), hostId: z.string().min(1),
+  name: z.string().min(1).max(100), description: z.string().max(500).optional(), enabled: z.boolean().optional(), hostId: z.string().min(1).optional(), hostIds: z.array(z.string().min(1)).max(500).optional(), hostGroup: z.string().trim().max(100).optional(),
   targetDirectory: z.string().min(1).max(500), fileName: z.string().min(1).max(255), expectedMd5: z.string().regex(/^[a-fA-F0-9]{32}$/).optional(), expectedContentBase64: z.string().optional(),
   maxFileSize: z.coerce.number().int().positive().max(5 * 1024 * 1024).optional(), intervalMinutes: z.coerce.number().int().min(1).max(10080).optional(), cooldownMinutes: z.coerce.number().int().min(1).max(10080).optional(),
   alertLevel: z.enum(['紧急', '严重', '警告', '提示']).optional(),
-}).refine((value) => Boolean(value.expectedMd5 || value.expectedContentBase64 !== undefined), { message: '请填写 MD5 或上传基线文件', path: ['expectedMd5'] })
+}).refine((value) => Boolean(value.hostId || value.hostIds?.length || value.hostGroup), { message: '请选择至少一台主机或主机组', path: ['hostIds'] })
+  .refine((value) => !(value.hostIds?.length && value.hostGroup), { message: '主机和主机组只能选择一种范围', path: ['hostIds'] })
+  .refine((value) => Boolean(value.expectedMd5 || value.expectedContentBase64 !== undefined), { message: '请填写 MD5 或上传基线文件', path: ['expectedMd5'] })
 
 function id(value: string | string[]) { return Array.isArray(value) ? value[0] : value }
 const router = Router()

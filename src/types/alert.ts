@@ -51,6 +51,13 @@ export interface AlertPage {
   total: number
 }
 
+export interface AlertQueryResult {
+  data: AlertItem[]
+  total: number
+  page: number
+  pageSize: number
+}
+
 export interface CreateAlertInput {
   level?: AlertLevel
   severity?: AlertLevel | 'critical' | 'high' | 'medium' | 'low' | 'info'

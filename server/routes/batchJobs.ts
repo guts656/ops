@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { PERMISSIONS } from '../config/permissions'
-import { createBatchJob, getBatchJob, getBatchJobArtifact, listBatchJobs } from '../data/batchJobs'
+import { BatchJobRetryError, approveBatchJob, createBatchJob, getBatchJob, getBatchJobArtifact, listBatchJobs, rejectBatchJob, rerunFailedBatchJob, rollbackBatchJob } from '../data/batchJobs'
 import { authenticate } from '../middleware/authenticate'
 import { requirePermission } from '../middleware/requirePermission'
 import type { AuthRequest } from '../types/auth'
@@ -25,6 +25,8 @@ const batchJobSchema = z.object({
   fileMd5: z.string().regex(/^[a-fA-F0-9]{32}$/).optional(),
   maxFileSize: z.coerce.number().int().positive().max(5 * 1024 * 1024).optional(),
   script: z.string().optional(),
+  rollbackScript: z.string().optional(),
+  externalChangeKey: z.string().trim().max(80).optional(),
 }).superRefine((value, ctx) => {
   const targetMode = value.targetMode || 'hosts'
   if (targetMode === 'hosts' && !value.hostIds?.length) ctx.addIssue({ code: 'custom', path: ['hostIds'], message: '请选择目标主机' })
@@ -40,6 +42,7 @@ const batchJobSchema = z.object({
   if (value.type === 'run_script' && !value.script?.trim()) {
     ctx.addIssue({ code: 'custom', path: ['script'], message: '请填写脚本内容' })
   }
+  if (value.type === 'run_script' && !value.rollbackScript?.trim()) ctx.addIssue({ code: 'custom', path: ['rollbackScript'], message: '请填写回滚脚本' })
 })
 
 const router = Router()
@@ -79,10 +82,49 @@ router.get('/:id/artifacts/:artifactId/download', requirePermission(PERMISSIONS.
 router.post('/', requirePermission(PERMISSIONS.BATCH_EXECUTE), async (req: AuthRequest, res, next) => {
   try {
     const values = batchJobSchema.parse(req.body)
-    res.json({ data: await createBatchJob(values, req.user!.displayName) })
+    res.json({ data: await createBatchJob(values, req.user!.displayName, req.user!.id) })
   } catch (error) {
     next(error)
   }
+})
+
+router.post('/:id/rerun-failed', requirePermission(PERMISSIONS.BATCH_EXECUTE), async (req: AuthRequest, res, next) => {
+  try {
+    res.json({ data: await rerunFailedBatchJob(paramId(req.params.id), req.user!.displayName, req.user!.id) })
+  } catch (error) {
+    if (error instanceof BatchJobRetryError) {
+      const status = error.code === 'not_found' ? 404 : error.code === 'source_missing' ? 409 : 400
+      return res.status(status).json({ message: error.message })
+    }
+    next(error)
+  }
+})
+
+router.post('/:id/approve', requirePermission(PERMISSIONS.BATCH_EXECUTE), async (req: AuthRequest, res, next) => {
+  try {
+    const result = await approveBatchJob(paramId(req.params.id), req.user!.id, req.user!.displayName)
+    if (!result) return res.status(409).json({ message: '该任务无法由当前账号审批' })
+    res.json({ data: result })
+  } catch (error) {
+    if (error instanceof BatchJobRetryError) return res.status(409).json({ message: error.message })
+    next(error)
+  }
+})
+
+router.post('/:id/reject', requirePermission(PERMISSIONS.BATCH_EXECUTE), async (req: AuthRequest, res, next) => {
+  try {
+    const result = await rejectBatchJob(paramId(req.params.id), req.user!.id, req.user!.displayName)
+    if (!result) return res.status(409).json({ message: '该任务无法由当前账号拒绝' })
+    res.json({ data: result })
+  } catch (error) { next(error) }
+})
+
+router.post('/:id/rollback', requirePermission(PERMISSIONS.BATCH_EXECUTE), async (req: AuthRequest, res, next) => {
+  try {
+    const result = await rollbackBatchJob(paramId(req.params.id), req.user!.displayName)
+    if (!result) return res.status(409).json({ message: '该任务不可回滚' })
+    res.json({ data: result })
+  } catch (error) { next(error) }
 })
 
 export default router

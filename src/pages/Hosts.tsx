@@ -45,7 +45,6 @@ export default function Hosts() {
     createHosts,
     updateHost,
     deleteHost,
-    remanageHost,
     refreshHosts,
     setHostMaintenance,
     batchSetMaintenance,
@@ -58,7 +57,6 @@ export default function Hosts() {
   const [maintenanceHost, setMaintenanceHost] = useState<Host>()
   const [maintenanceLoading, setMaintenanceLoading] = useState(false)
   const [editing, setEditing] = useState(false)
-  const [remanagingId, setRemanagingId] = useState<string>()
   const [activeCategory, setActiveCategory] = useState<HostCategoryFilter>('全部')
   const [bulkAgentUpdateLoading, setBulkAgentUpdateLoading] = useState(false)
   const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([])
@@ -87,16 +85,6 @@ export default function Hosts() {
       setEditingHost(undefined)
     } finally {
       setEditing(false)
-    }
-  }
-
-  const handleRemanage = async (id: string) => {
-    setRemanagingId(id)
-    try {
-      await remanageHost(id)
-      message.success('已进入重新纳管状态，请到详情页重新安装 Agent')
-    } finally {
-      setRemanagingId(undefined)
     }
   }
 
@@ -209,8 +197,9 @@ export default function Hosts() {
     } },
     { title: '标签', dataIndex: 'tags', width: 220, render: (values) => <Space size={[0, 4]} wrap>{values.map((tag: string) => <Tag key={tag}>{tag}</Tag>)}</Space> },
     { title: '主机组', dataIndex: 'group', width: 150, ellipsis: true },
+    { title: '变更单', width: 120, render: (_, record) => record.maintenance.externalChange ? <a href={record.maintenance.externalChange.url} target="_blank" rel="noreferrer">{record.maintenance.externalChange.externalKey}</a> : '-' },
     { title: '最后心跳', dataIndex: 'lastHeartbeat', width: 170, render: (value) => formatShanghaiTime(value) },
-    { title: '操作', width: 320, fixed: 'right', render: (_, record) => <Space className="host-table-actions"><Button type="link" onClick={() => navigate(`/hosts/${record.id}`)}>详情</Button><PermissionGate permission={PERMISSIONS.HOSTS_MANAGE}><Button type="link" onClick={() => setEditingHost(record)}>编辑</Button></PermissionGate><PermissionGate permission={PERMISSIONS.HOSTS_MANAGE}>{record.maintenance.active ? <Button type="link" loading={maintenanceLoading} onClick={() => exitMaintenance(record)}>退出维护</Button> : <Button type="link" onClick={() => setMaintenanceHost(record)}>进入维护</Button>}</PermissionGate><PermissionGate permission={PERMISSIONS.HOSTS_MANAGE}><Button type="link" loading={remanagingId === record.id} onClick={() => handleRemanage(record.id)}>重新纳管</Button></PermissionGate><PermissionGate permission={PERMISSIONS.HOSTS_DELETE}><Popconfirm title="确认删除该主机？" description="删除后会记录审计日志。" onConfirm={() => deleteHost(record.id)}><Button type="link" danger>删除</Button></Popconfirm></PermissionGate></Space> },
+    { title: '操作', width: 280, fixed: 'right', render: (_, record) => <Space className="host-table-actions"><Button type="link" onClick={() => navigate(`/hosts/${record.id}`)}>详情</Button><PermissionGate permission={PERMISSIONS.HOSTS_MANAGE}><Button type="link" onClick={() => setEditingHost(record)}>编辑</Button></PermissionGate><PermissionGate permission={PERMISSIONS.HOSTS_MANAGE}>{record.maintenance.active ? <Button type="link" loading={maintenanceLoading} onClick={() => exitMaintenance(record)}>退出维护</Button> : <Button type="link" onClick={() => setMaintenanceHost(record)}>进入维护</Button>}</PermissionGate><PermissionGate permission={PERMISSIONS.HOSTS_DELETE}><Popconfirm title="确认删除该主机？" description="删除后会记录审计日志。" onConfirm={() => deleteHost(record.id)}><Button type="link" danger>删除</Button></Popconfirm></PermissionGate></Space> },
   ]
 
   const filterForm = (
@@ -276,7 +265,7 @@ export default function Hosts() {
       </Row>
 
       <Tabs className="hosts-tabs" items={[
-        { key: 'list', label: '主机列表', children: <Card className="hosts-list-card" title="主机列表">{filterForm}{batchToolbar}<Segmented<HostCategoryFilter> value={activeCategory} onChange={setActiveCategory} options={['全部', '在线', '离线', '维护']} style={{ marginBottom: 16 }} /><Table className="hosts-table" rowKey="id" loading={loading} columns={columns} dataSource={visibleHosts} pagination={{ pageSize: 6 }} rowSelection={{ selectedRowKeys, onChange: setSelectedRowKeys }} scroll={{ x: 1520 }} /></Card> },
+        { key: 'list', label: '主机列表', children: <Card className="hosts-list-card" title="主机列表">{filterForm}{batchToolbar}<Segmented<HostCategoryFilter> value={activeCategory} onChange={setActiveCategory} options={['全部', '在线', '离线', '维护']} style={{ marginBottom: 16 }} /><Table className="hosts-table" rowKey="id" loading={loading} columns={columns} dataSource={visibleHosts} pagination={{ pageSize: 6 }} rowSelection={{ selectedRowKeys, onChange: setSelectedRowKeys }} scroll={{ x: 1640 }} /></Card> },
         { key: 'log-rules', label: '日志采集配置', children: <LogCollectionRulePanel hosts={hosts} groups={groups} /> },
         { key: 'audit', label: '审计日志', children: <HostAuditLogPanel logs={auditLogs} /> },
       ]} />

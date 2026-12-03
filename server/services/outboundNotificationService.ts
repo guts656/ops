@@ -9,6 +9,7 @@ export interface NotificationDeliveryContext {
 
 export interface SendMonitorNotificationsInput {
   content: string
+  channels?: Array<Exclude<OutboundNotificationChannel, '站内告警'>>
   timeoutMs?: number
   context?: NotificationDeliveryContext
 }
@@ -154,6 +155,7 @@ export async function sendMonitorNotifications(input: SendMonitorNotificationsIn
 
   const results: string[] = []
   for (const item of channels) {
+    if (input.channels && !input.channels.includes(item.channel)) continue
     if (!item.enabled) continue
     const webhookUrl = item.webhookUrl?.trim()
     if (!webhookUrl) {

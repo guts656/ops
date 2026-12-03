@@ -15,12 +15,14 @@ export interface HostMaintenance {
   until?: string
   startedAt?: string
   operator?: string
+  externalChange?: { externalKey: string; title: string; url: string }
 }
 
 export interface HostMaintenanceValues {
   enabled: boolean
   reason?: string
   until?: string
+  externalChangeKey?: string
 }
 
 export interface HostPullCredentialStatus {
@@ -82,6 +84,7 @@ export interface Host {
   owner: string
   changeNo: string
   uptimeSeconds?: number
+  hardware?: import('./hardware.ts').HostHardware
   maintenance: HostMaintenance
   pullCredential?: HostPullCredentialStatus
 }

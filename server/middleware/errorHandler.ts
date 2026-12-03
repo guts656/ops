@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express'
 import { ZodError } from 'zod'
 import { isProduction } from '../config/env.ts'
 import { requestTraceId } from './trace.ts'
+import { HttpError } from '../utils/httpError.ts'
 
 const businessErrors = [
   '用户名已存在',
@@ -26,6 +27,11 @@ export function errorHandler(error: unknown, req: Request, res: Response, _next:
   if (error instanceof ZodError) {
     const detail = error.issues[0]?.message
     return res.status(400).json({ message: detail ? `请求参数不正确：${detail}` : '请求参数不正确', issues: error.issues, traceId })
+  }
+
+  if (error instanceof HttpError) {
+    if (error.status >= 500) console.error(`[${traceId || '-'}] External request error:`, error)
+    return res.status(error.status).json({ message: error.message, traceId })
   }
 
   const rawMessage = error instanceof Error ? error.message : '服务器内部错误'

@@ -1,4 +1,5 @@
 import { networkInterfaces } from 'node:os'
+import type { HostHardware } from '../types/hardware.ts'
 import type { Prisma } from '../../src/generated/prisma/client'
 import type { AddHostFormValues, AgentBackendDiagnosisResult, AgentJob, AgentJobStatus, AgentJobTransport, AgentJobType, EditHostValues, Host, HostAuditLog, HostFilters, HostResourcePoint } from '../types/host'
 import { buildHostAuditHashChain, createHostAudit } from '../utils/audit.ts'
@@ -16,11 +17,13 @@ import { getLinuxSshPrivateKey } from '../utils/linuxSshKey.ts'
 import { evaluateHostResourceMonitorRulesForHost } from './hostResourceMonitorRules.ts'
 import { normalizeMarketType } from '../utils/tradingSessions.ts'
 import { resolveAlert } from './alerts.ts'
+import { associateExternalChange, assertPlaneChangeExecutable, resolvePlaneChange } from './externalChanges.ts'
 
 export const hostGroups = ['核心交易区', '支付专区', '风控专区', 'DCORE OFFICE', '测试资源池']
 export const hostTags = ['生产', '数据库', '中间件', '支付', '风控', 'Windows', 'Linux', '高可用', '批处理']
 
-type HostRow = NonNullable<Awaited<ReturnType<typeof prisma.host.findFirst>>> & { pullCredential?: HostPullCredentialRow | null }
+type ExternalChangeRow = NonNullable<Awaited<ReturnType<typeof prisma.externalChange.findFirst>>>
+type HostRow = NonNullable<Awaited<ReturnType<typeof prisma.host.findFirst>>> & { pullCredential?: HostPullCredentialRow | null; maintenanceChange?: ExternalChangeRow | null }
 type HostAuditRow = NonNullable<Awaited<ReturnType<typeof prisma.hostAuditLog.findFirst>>>
 type HostAgentJobRow = NonNullable<Awaited<ReturnType<typeof prisma.hostAgentJob.findFirst>>>
 type HostPullCredentialRow = NonNullable<Awaited<ReturnType<typeof prisma.hostPullCredential.findFirst>>>
@@ -33,7 +36,7 @@ type HostConnectionValues = {
   privateKey?: string
   sshPort: number
 }
-type HostMaintenanceValues = { enabled: boolean; reason?: string; until?: string }
+type HostMaintenanceValues = { enabled: boolean; reason?: string; until?: string; externalChangeKey?: string }
 type AgentInstallOverrides = { apiBaseUrl?: string }
 const PLATFORM_LINUX_SSH_KEY_REF = '__OPS_PLATFORM_LINUX_SSH_KEY__'
 
@@ -51,18 +54,6 @@ function trend(seed: number): HostResourcePoint[] {
 
 function nowText() {
   return shanghaiTime(new Date())
-}
-
-function metricRetentionPoints() {
-  return Math.max(24, Number(process.env.OPS_AGENT_METRICS_RETENTION_POINTS || 288))
-}
-
-function metricRetentionDays() {
-  return Math.max(1, Number(process.env.OPS_AGENT_METRICS_RETENTION_DAYS || 14))
-}
-
-function metricRetentionCutoff(now = new Date()) {
-  return new Date(now.getTime() - metricRetentionDays() * 24 * 60 * 60 * 1000)
 }
 
 function normalizeAgentBaseUrl(value: string) {
@@ -150,6 +141,7 @@ function maintenanceOf(host: HostRow): Host['maintenance'] {
     until: host.maintenanceUntil ? isoText(host.maintenanceUntil) : undefined,
     startedAt: host.maintenanceStartedAt ? isoText(host.maintenanceStartedAt) : undefined,
     operator: host.maintenanceOperator || undefined,
+    externalChange: host.maintenanceChange ? { externalKey: host.maintenanceChange.externalKey, title: host.maintenanceChange.title, url: host.maintenanceChange.url } : undefined,
   }
 }
 
@@ -176,6 +168,7 @@ function toHost(host: HostRow | null): Host | undefined {
     owner: host.owner,
     changeNo: host.changeNo,
     uptimeSeconds: host.uptimeSeconds ?? undefined,
+    hardware: host.hardware as HostHardware | undefined,
     maintenance: maintenanceOf(host),
     pullCredential: toPullCredentialStatus(host.pullCredential),
   }
@@ -499,14 +492,14 @@ export async function queryHosts(filters: HostFilters) {
       tags: filters.tag ? { has: filters.tag } : undefined,
       OR: keyword ? [{ ip: { contains: keyword } }, { hostname: { contains: keyword, mode: 'insensitive' } }] : undefined,
     },
-    include: { pullCredential: true },
+    include: { pullCredential: true, maintenanceChange: true },
     orderBy: { createdAt: 'desc' },
   })
   return hosts.map((host) => toHost(host)!)
 }
 
 export async function getHost(id: string) {
-  return toHost(await prisma.host.findUnique({ where: { id }, include: { pullCredential: true } }))
+  return toHost(await prisma.host.findUnique({ where: { id }, include: { pullCredential: true, maintenanceChange: true } }))
 }
 
 export async function isHostInMaintenance(hostId: string, now = new Date()) {
@@ -522,11 +515,20 @@ export async function setHostMaintenance(id: string, values: HostMaintenanceValu
     if (!reason) throw new Error('请输入维护原因')
     const until = values.until ? new Date(values.until) : null
     if (until && until <= new Date()) throw new Error('维护结束时间必须晚于当前时间')
-    const updated = await prisma.host.update({ where: { id }, data: { maintenanceEnabled: true, maintenanceReason: reason, maintenanceUntil: until, maintenanceStartedAt: new Date(), maintenanceOperator: operator } })
-    await appendAudit(operator, '进入维护', updated.hostname, '成功', until ? `${reason}；截止 ${shanghaiTime(until)}` : `${reason}；手动结束`)
+    const externalChange = values.externalChangeKey?.trim() ? await resolvePlaneChange(values.externalChangeKey) : undefined
+    if (externalChange) assertPlaneChangeExecutable(externalChange)
+    const updated = await prisma.host.update({ where: { id }, data: { maintenanceEnabled: true, maintenanceReason: reason, maintenanceUntil: until, maintenanceStartedAt: new Date(), maintenanceOperator: operator, maintenanceChangeId: externalChange?.id } })
+    if (externalChange) {
+      try {
+        await associateExternalChange(externalChange.id, 'host', id, 'maintenance-window', { operator })
+      } catch (error) {
+        console.error('主机维护关联外部变更单失败:', error)
+      }
+    }
+    await appendAudit(operator, '进入维护', updated.hostname, '成功', `${until ? `${reason}；截止 ${shanghaiTime(until)}` : `${reason}；手动结束`}${externalChange ? `；变更单 ${externalChange.externalKey}` : ''}`)
     return getHost(id)
   }
-  const updated = await prisma.host.update({ where: { id }, data: { maintenanceEnabled: false, maintenanceReason: null, maintenanceUntil: null, maintenanceStartedAt: null, maintenanceOperator: operator } })
+  const updated = await prisma.host.update({ where: { id }, data: { maintenanceEnabled: false, maintenanceReason: null, maintenanceUntil: null, maintenanceStartedAt: null, maintenanceOperator: operator, maintenanceChangeId: null } })
   await appendAudit(operator, '退出维护', updated.hostname, '成功', '恢复主机告警')
   return getHost(id)
 }
@@ -550,9 +552,13 @@ export async function getHostAgentJobs(id: string) {
   return jobs.map(toAgentJob)
 }
 
-export async function getHostResourceTrend(id: string) {
-  const points = await prisma.hostResourcePoint.findMany({ where: { hostId: id }, orderBy: { sampledAt: 'desc' }, take: metricRetentionPoints() })
-  return points.reverse().map(({ time, cpu, memory, disk }) => ({ time, cpu, memory, disk }))
+export async function getHostResourceTrend(id: string, page = 1, pageSize = 100) {
+  const where = { hostId: id }
+  const [total, points] = await prisma.$transaction([
+    prisma.hostResourcePoint.count({ where }),
+    prisma.hostResourcePoint.findMany({ where, orderBy: [{ sampledAt: 'desc' }, { id: 'desc' }], skip: (page - 1) * pageSize, take: pageSize }),
+  ])
+  return { data: points.reverse().map(({ time, cpu, memory, disk }) => ({ time, cpu, memory, disk })), total, page, pageSize }
 }
 
 async function markHostOffline(hostId: string, reason?: string) {
@@ -566,7 +572,7 @@ async function recordPullError(hostId: string, reason: string) {
   await prisma.hostPullCredential.updateMany({ where: { hostId }, data: { lastPulledAt: new Date(), lastError: reason } })
 }
 
-export async function recordHostMetrics(hostId: string, values: { cpu: number; memory: number; disk: number; hostname?: string; osVersion?: string; uptimeSeconds?: number; sampledAt?: Date }) {
+export async function recordHostMetrics(hostId: string, values: { cpu: number; memory: number; disk: number; hostname?: string; osVersion?: string; uptimeSeconds?: number; hardware?: HostHardware; sampledAt?: Date }) {
   const sampledAt = values.sampledAt ?? new Date()
   const cpu = clampPercent(values.cpu)
   const memory = clampPercent(values.memory)
@@ -582,6 +588,7 @@ export async function recordHostMetrics(hostId: string, values: { cpu: number; m
         hostname: values.hostname,
         osVersion: values.osVersion,
         uptimeSeconds: values.uptimeSeconds,
+        hardware: values.hardware,
         status: '在线',
         agentStatus: '正常',
         lastHeartbeat: now,
@@ -589,7 +596,6 @@ export async function recordHostMetrics(hostId: string, values: { cpu: number; m
       },
     })
     await tx.hostResourcePoint.create({ data: { hostId, time: metricTime(sampledAt), sampledAt, cpu, memory, disk } })
-    await tx.hostResourcePoint.deleteMany({ where: { hostId, sampledAt: { lt: metricRetentionCutoff(sampledAt) } } })
     return updated
   })
   evaluateHostResourceMonitorRulesForHost(hostId, sampledAt).catch((error) => {
@@ -908,6 +914,16 @@ export async function reinstallAgent(id: string, credentials: HostConnectionValu
     await appendAudit(operator, '重新安装Agent', current.hostname, '失败', message)
     return toHost(updated)
   }
+}
+
+export async function revokeHostAgentToken(id: string, operator: string) {
+  const current = await prisma.host.findUnique({ where: { id } })
+  if (!current) return undefined
+  const updated = await prisma.host.update({ where: { id }, data: {
+    agentTokenHash: null, agentTokenVersion: { increment: 1 }, agentStatus: '异常',
+  } })
+  await appendAudit(operator, '撤销Agent Token', current.hostname, '成功', '现有 Agent Token 已失效，需要重新安装 Agent')
+  return toHost(updated)
 }
 
 export async function restartAgent(id: string, credentials: HostConnectionValues, operator: string) {

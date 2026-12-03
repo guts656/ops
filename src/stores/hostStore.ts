@@ -1,6 +1,6 @@
 import { message } from 'antd'
 import { create } from 'zustand'
-import { addHosts, deleteHost as deleteHostApi, deleteHostService as deleteHostServiceApi, diagnoseAgentBackend as diagnoseAgentBackendApi, disableHostPullCredential as disableHostPullCredentialApi, downloadWindowsOfflineAgentPackage as downloadWindowsOfflineAgentPackageApi, getHostAgentJobs, getHostAuditLogs, getHostContainers, getHostDetail, getHostLogCollectionStatus, getHostOptions, getHostResourceTrend, getHostServiceEvents, getHostServices, ignoreHostService as ignoreHostServiceApi, pullHostMetrics as pullHostMetricsApi, queryHosts, queueAgentUpdateJobs as queueAgentUpdateJobsApi, refreshHostInfo as refreshHostInfoApi, reinstallAgent as reinstallAgentApi, remanageHost as remanageHostApi, repairAgentBackendRoutes as repairAgentBackendRoutesApi, restartAgent as restartAgentApi, restartHostService as restartHostServiceApi, saveHostPullCredential as saveHostPullCredentialApi, setHostMaintenance as setHostMaintenanceApi, startHostService as startHostServiceApi, stopHostService as stopHostServiceApi, testHostConnection as testHostConnectionApi, updateHost as updateHostApi } from '../api/hosts'
+import { addHosts, deleteHost as deleteHostApi, deleteHostService as deleteHostServiceApi, diagnoseAgentBackend as diagnoseAgentBackendApi, disableHostPullCredential as disableHostPullCredentialApi, downloadWindowsOfflineAgentPackage as downloadWindowsOfflineAgentPackageApi, getHostAgentJobs, getHostAuditLogs, getHostContainers, getHostDetail, getHostLogCollectionStatus, getHostOptions, getHostResourceTrend, getHostServiceEvents, getHostServices, ignoreHostService as ignoreHostServiceApi, pullHostMetrics as pullHostMetricsApi, queryHosts, queueAgentUpdateJobs as queueAgentUpdateJobsApi, refreshHostInfo as refreshHostInfoApi, reinstallAgent as reinstallAgentApi, remanageHost as remanageHostApi, repairAgentBackendRoutes as repairAgentBackendRoutesApi, restartAgent as restartAgentApi, restartHostService as restartHostServiceApi, revokeHostAgentToken as revokeHostAgentTokenApi, saveHostPullCredential as saveHostPullCredentialApi, setHostMaintenance as setHostMaintenanceApi, startHostService as startHostServiceApi, stopHostService as stopHostServiceApi, testHostConnection as testHostConnectionApi, updateHost as updateHostApi } from '../api/hosts'
 import { getHostLogs } from '../api/logs'
 import type { HostContainerItem } from '../types/container'
 import type { AddHostFormValues, AgentBackendDiagnosisResult, AgentJob, AgentUpdateJobsResult, BatchAddResult, BatchHostActionResult, EditHostValues, Host, HostAuditLog, HostConnectionValues, HostFilters, HostLogCollectionStatus, HostMaintenanceValues, HostResourcePoint } from '../types/host'
@@ -11,6 +11,7 @@ interface HostStore {
   hosts: Host[]
   selectedHost?: Host
   resourceTrend: HostResourcePoint[]
+  resourcePagination: { current: number; pageSize: number; total: number }
   auditLogs: HostAuditLog[]
   agentJobs: AgentJob[]
   hostServices: HostServiceItem[]
@@ -29,6 +30,7 @@ interface HostStore {
   load: () => Promise<void>
   refreshHosts: () => Promise<void>
   refreshHostMetrics: (id: string) => Promise<void>
+  loadResourceTrend: (id: string, page: number, pageSize: number) => Promise<void>
   updateFilters: (filters: HostFilters) => Promise<void>
   openAddModal: () => void
   closeAddModal: () => void
@@ -50,6 +52,7 @@ interface HostStore {
   downloadWindowsOfflineAgentPackage: (id: string) => Promise<void>
   reinstallAgent: (id: string, credentials: HostConnectionValues, options?: { apiBaseUrl?: string }) => Promise<void>
   restartAgent: (id: string, credentials: HostConnectionValues) => Promise<void>
+  revokeHostAgentToken: (id: string) => Promise<void>
   queueAgentUpdate: (id: string) => Promise<AgentUpdateJobsResult | undefined>
   startService: (id: string, serviceId: string, credentials?: Partial<HostConnectionValues>) => Promise<void>
   stopService: (id: string, serviceId: string, credentials?: Partial<HostConnectionValues>) => Promise<void>
@@ -87,6 +90,7 @@ async function runHostBatchAction(targets: Host[], action: (host: Host) => Promi
 export const useHostStore = create<HostStore>((set, get) => ({
   hosts: [],
   resourceTrend: [],
+  resourcePagination: { current: 1, pageSize: 100, total: 0 },
   auditLogs: [],
   agentJobs: [],
   hostServices: [],
@@ -112,8 +116,13 @@ export const useHostStore = create<HostStore>((set, get) => ({
     set({ hosts })
   },
   async refreshHostMetrics(id) {
-    const [selectedHost, resourceTrend, hostServices, hostContainers, serviceEvents, hostLogResult, hostLogCollectionStatus] = await Promise.all([getHostDetail(id), getHostResourceTrend(id), getHostServices(id), getHostContainers(id), getHostServiceEvents(id), getHostLogs(id), getHostLogCollectionStatus(id)])
-    set((state) => ({ selectedHost, resourceTrend, hostServices, hostContainers, serviceEvents, hostLogs: hostLogResult.data, hostLogCollectionStatus, hosts: selectedHost ? replaceHost(state.hosts, selectedHost) : state.hosts }))
+    const { current, pageSize } = get().resourcePagination
+    const [selectedHost, trend, hostServices, hostContainers, serviceEvents, hostLogResult, hostLogCollectionStatus] = await Promise.all([getHostDetail(id), getHostResourceTrend(id, current, pageSize), getHostServices(id), getHostContainers(id), getHostServiceEvents(id), getHostLogs(id), getHostLogCollectionStatus(id)])
+    set((state) => ({ selectedHost, resourceTrend: trend.data, resourcePagination: { current: trend.page, pageSize: trend.pageSize, total: trend.total }, hostServices, hostContainers, serviceEvents, hostLogs: hostLogResult.data, hostLogCollectionStatus, hosts: selectedHost ? replaceHost(state.hosts, selectedHost) : state.hosts }))
+  },
+  async loadResourceTrend(id, page, pageSize) {
+    const trend = await getHostResourceTrend(id, page, pageSize)
+    set({ resourceTrend: trend.data, resourcePagination: { current: trend.page, pageSize: trend.pageSize, total: trend.total } })
   },
   async updateFilters(filters) {
     set({ loading: true, filters })
@@ -170,8 +179,8 @@ export const useHostStore = create<HostStore>((set, get) => ({
   },
   async loadHostDetail(id) {
     set({ detailLoading: true })
-    const [selectedHost, resourceTrend, auditLogs, agentJobs, hostServices, hostContainers, serviceEvents, hostLogResult, hostLogCollectionStatus] = await Promise.all([getHostDetail(id), getHostResourceTrend(id), getHostAuditLogs(), getHostAgentJobs(id), getHostServices(id), getHostContainers(id), getHostServiceEvents(id), getHostLogs(id), getHostLogCollectionStatus(id)])
-    set({ selectedHost, resourceTrend, auditLogs, agentJobs, hostServices, hostContainers, serviceEvents, hostLogs: hostLogResult.data, hostLogCollectionStatus, detailLoading: false })
+    const [selectedHost, trend, auditLogs, agentJobs, hostServices, hostContainers, serviceEvents, hostLogResult, hostLogCollectionStatus] = await Promise.all([getHostDetail(id), getHostResourceTrend(id), getHostAuditLogs(), getHostAgentJobs(id), getHostServices(id), getHostContainers(id), getHostServiceEvents(id), getHostLogs(id), getHostLogCollectionStatus(id)])
+    set({ selectedHost, resourceTrend: trend.data, resourcePagination: { current: trend.page, pageSize: trend.pageSize, total: trend.total }, auditLogs, agentJobs, hostServices, hostContainers, serviceEvents, hostLogs: hostLogResult.data, hostLogCollectionStatus, detailLoading: false })
   },
   async updateHost(id, values) {
     const updated = await updateHostApi(id, values)
@@ -249,8 +258,8 @@ export const useHostStore = create<HostStore>((set, get) => ({
     const current = get().hosts.find((host) => host.id === id) ?? get().selectedHost
     if (!current) return
     const updated = await pullHostMetricsApi(current, credentials)
-    const [resourceTrend, auditLogs, agentJobs] = await Promise.all([getHostResourceTrend(id), refreshAuditLogs(), getHostAgentJobs(id)])
-    set((state) => ({ hosts: replaceHost(state.hosts, updated), selectedHost: state.selectedHost?.id === id ? updated : state.selectedHost, resourceTrend, auditLogs, agentJobs }))
+    const [trend, auditLogs, agentJobs] = await Promise.all([getHostResourceTrend(id), refreshAuditLogs(), getHostAgentJobs(id)])
+    set((state) => ({ hosts: replaceHost(state.hosts, updated), selectedHost: state.selectedHost?.id === id ? updated : state.selectedHost, resourceTrend: trend.data, resourcePagination: { current: trend.page, pageSize: trend.pageSize, total: trend.total }, auditLogs, agentJobs }))
   },
   async saveHostPullCredential(id, credentials) {
     const current = get().hosts.find((host) => host.id === id) ?? get().selectedHost
@@ -310,6 +319,13 @@ export const useHostStore = create<HostStore>((set, get) => ({
     const updated = await restartAgentApi(current, credentials)
     const [auditLogs, agentJobs] = await Promise.all([refreshAuditLogs(), getHostAgentJobs(id)])
     set((state) => ({ hosts: replaceHost(state.hosts, updated), selectedHost: state.selectedHost?.id === id ? updated : state.selectedHost, auditLogs, agentJobs }))
+  },
+  async revokeHostAgentToken(id) {
+    const current = get().hosts.find((host) => host.id === id) ?? get().selectedHost
+    if (!current) return
+    const updated = await revokeHostAgentTokenApi(current)
+    const auditLogs = await refreshAuditLogs()
+    set((state) => ({ hosts: replaceHost(state.hosts, updated), selectedHost: state.selectedHost?.id === id ? updated : state.selectedHost, auditLogs }))
   },
   async queueAgentUpdate(id) {
     const current = get().hosts.find((host) => host.id === id) ?? get().selectedHost

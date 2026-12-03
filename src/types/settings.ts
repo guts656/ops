@@ -51,3 +51,9 @@ export interface ServiceHealthSettings {
   defaultStaleAfterMinutes: number
   policies: ServiceHealthPolicy[]
 }
+
+export interface RetentionSettings {
+  logsDays: number
+  metricsDays: number
+  resolvedAlertsDays: number
+}

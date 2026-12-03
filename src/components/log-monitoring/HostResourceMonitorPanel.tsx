@@ -7,14 +7,12 @@ import { getErrorMessage } from '../../api/http'
 import { PERMISSIONS } from '../../config/permissions'
 import type { Host } from '../../types/host'
 import type { HostResourceMetric, HostResourceMonitorAlertRecord, HostResourceMonitorRule, HostResourceMonitorRuleInput } from '../../types/hostResourceMonitor'
-import type { LogMonitorTimeRange } from '../../types/log'
-import { formatShanghaiTime } from '../../utils/time'
+import type { LogMonitorChannel, LogMonitorTimeRange } from '../../types/log'
 import PermissionGate from '../auth/PermissionGate'
 
 const alertLevelColor: Record<string, string> = { 紧急: 'red', 严重: 'volcano', 警告: 'gold', 提示: 'blue' }
 const metricLabel: Record<HostResourceMetric, string> = { cpu: 'CPU', memory: '内存', disk: '磁盘' }
 const metricColor: Record<HostResourceMetric, string> = { cpu: 'blue', memory: 'green', disk: 'gold' }
-type RuleStatusFilter = 'all' | 'enabled' | 'disabled'
 const dayOptions = [
   { label: '周一', value: 1 },
   { label: '周二', value: 2 },
@@ -28,6 +26,8 @@ const dayOptions = [
 interface RuleFormValues extends Omit<HostResourceMonitorRuleInput, 'holidays' | 'notification'> {
   holidaysText?: string
   notification?: {
+    channels?: LogMonitorChannel[]
+    webhookUrl?: string
     receivers?: string
   }
 }
@@ -41,11 +41,13 @@ function normalizeTimeRanges(values?: LogMonitorTimeRange[]) {
 }
 
 function formatDate(value?: string) {
-  return formatShanghaiTime(value)
+  return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-'
 }
 
 function toPayload(values: RuleFormValues): HostResourceMonitorRuleInput {
-  const notification = { receivers: values.notification?.receivers }
+  const notification = values.notification?.channels?.length
+    ? { channels: values.notification.channels, webhookUrl: values.notification.webhookUrl, receivers: values.notification.receivers }
+    : undefined
   const hostScope = values.hostScope ?? (values.hostId ? 'single' : 'all')
   const hostIds = Array.from(new Set((values.hostIds ?? []).filter(Boolean)))
   const hostTarget = hostScope === 'single'
@@ -63,7 +65,6 @@ function toPayload(values: RuleFormValues): HostResourceMonitorRuleInput {
     ...hostTarget,
     metrics: values.metrics,
     threshold: values.threshold,
-    durationMinutes: values.durationMinutes,
     cooldownMinutes: values.cooldownMinutes,
     alertLevel: values.alertLevel,
     daysOfWeek: values.daysOfWeek,
@@ -82,13 +83,12 @@ function toFormValues(rule?: HostResourceMonitorRule): Partial<RuleFormValues> {
       hostIds: [],
       metrics: ['cpu', 'memory', 'disk'],
       threshold: 80,
-      durationMinutes: 1,
       cooldownMinutes: 30,
       alertLevel: '警告',
       daysOfWeek: [1, 2, 3, 4, 5, 6, 7],
       timeRanges: [{ start: '00:00', end: '23:59' }],
       holidayMode: 'ignore',
-      notification: { receivers: '' },
+      notification: { channels: ['站内告警'] },
     }
   }
   const hostScope = rule.hostScope ?? (rule.hostId ? 'single' : 'all')
@@ -109,7 +109,7 @@ function scheduleText(rule: HostResourceMonitorRule) {
   return `${days} · ${ranges} · ${holiday}`
 }
 
-export default function HostResourceMonitorPanel({ hosts }: { hosts: Host[] }) {
+export default function HostResourceMonitorPanel({ hosts, fixedHost }: { hosts: Host[]; fixedHost?: Host }) {
   const [rules, setRules] = useState<HostResourceMonitorRule[]>([])
   const [alerts, setAlerts] = useState<HostResourceMonitorAlertRecord[]>([])
   const [loading, setLoading] = useState(false)
@@ -117,7 +117,6 @@ export default function HostResourceMonitorPanel({ hosts }: { hosts: Host[] }) {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingRule, setEditingRule] = useState<HostResourceMonitorRule>()
   const [selectedRule, setSelectedRule] = useState<HostResourceMonitorRule>()
-  const [statusFilter, setStatusFilter] = useState<RuleStatusFilter>('all')
   const [form] = Form.useForm<RuleFormValues>()
   const hostScope = Form.useWatch('hostScope', form) ?? 'all'
 
@@ -128,7 +127,7 @@ export default function HostResourceMonitorPanel({ hosts }: { hosts: Host[] }) {
   const load = async () => {
     setLoading(true)
     try {
-      const [nextRules, nextAlerts] = await Promise.all([listHostResourceMonitorRules(), listHostResourceMonitorAlerts()])
+      const [nextRules, nextAlerts] = await Promise.all([listHostResourceMonitorRules(), listHostResourceMonitorAlerts(undefined, fixedHost?.id)])
       setRules(nextRules)
       setAlerts(nextAlerts)
     } catch (error) {
@@ -143,15 +142,13 @@ export default function HostResourceMonitorPanel({ hosts }: { hosts: Host[] }) {
   const stats = useMemo(() => ({
     total: rules.length,
     enabled: rules.filter((rule) => rule.enabled).length,
-    disabled: rules.filter((rule) => !rule.enabled).length,
     triggered: alerts.length,
+    urgent: rules.filter((rule) => ['紧急', '严重'].includes(rule.alertLevel)).length,
   }), [alerts.length, rules])
-
-  const filteredRules = useMemo(() => rules.filter((rule) => {
-    if (statusFilter === 'enabled') return rule.enabled
-    if (statusFilter === 'disabled') return !rule.enabled
-    return true
-  }), [rules, statusFilter])
+  const visibleRules = fixedHost
+    ? rules.filter((rule) => (rule.hostScope ?? (rule.hostId ? 'single' : 'all')) === 'single' && (rule.hostId || rule.hostIds[0]) === fixedHost.id)
+    : rules
+  const visibleAlerts = fixedHost ? alerts.filter((alert) => alert.hostId === fixedHost.id) : alerts
 
   const formatRuleHostScope = (rule: HostResourceMonitorRule, detail = false) => {
     const scope = rule.hostScope ?? (rule.hostId ? 'single' : 'all')
@@ -170,12 +167,14 @@ export default function HostResourceMonitorPanel({ hosts }: { hosts: Host[] }) {
 
   const openCreate = () => {
     setEditingRule(undefined)
-    form.setFieldsValue(toFormValues())
+    form.resetFields()
+    form.setFieldsValue({ ...toFormValues(), ...(fixedHost ? { hostScope: 'single', hostId: fixedHost.id, hostIds: [fixedHost.id] } : {}) })
     setDrawerOpen(true)
   }
 
   const openEdit = (rule: HostResourceMonitorRule) => {
     setEditingRule(rule)
+    form.resetFields()
     form.setFieldsValue(toFormValues(rule))
     setDrawerOpen(true)
   }
@@ -183,7 +182,7 @@ export default function HostResourceMonitorPanel({ hosts }: { hosts: Host[] }) {
   const submit = async (values: RuleFormValues) => {
     setSubmitting(true)
     try {
-      const payload = toPayload(values)
+      const payload = toPayload(fixedHost ? { ...values, hostScope: 'single', hostId: fixedHost.id, hostIds: [fixedHost.id] } : values)
       if (editingRule) await updateHostResourceMonitorRule(editingRule.id, payload)
       else await createHostResourceMonitorRule(payload)
       message.success(editingRule ? '主机资源监控规则已更新' : '主机资源监控规则已创建')
@@ -200,7 +199,7 @@ export default function HostResourceMonitorPanel({ hosts }: { hosts: Host[] }) {
     try {
       const result = await evaluateHostResourceMonitorRule(rule.id)
       if (result.skippedReason) message.info(result.skippedReason)
-      else if (result.triggered > 0) message.warning(`已触发 ${result.triggered} 个资源告警，评估 ${result.evaluated} 台主机`)
+      else if (result.triggered > 0 || (result.resolved ?? 0) > 0) message.warning(`评估 ${result.evaluated} 台主机：触发 ${result.triggered} 个告警，恢复 ${result.resolved ?? 0} 个告警`)
       else message.success(`评估完成：${result.evaluated} 台主机未达到阈值`)
       await load()
     } catch (error) {
@@ -220,18 +219,13 @@ export default function HostResourceMonitorPanel({ hosts }: { hosts: Host[] }) {
 
   const columns: ColumnsType<HostResourceMonitorRule> = [
     {
-      title: '状态',
-      dataIndex: 'enabled',
-      width: 90,
-      render: (enabled: boolean) => <Tag className="monitor-rule-status-tag" color={enabled ? 'green' : 'default'}>{enabled ? '启用' : '停用'}</Tag>,
-    },
-    {
       title: '规则',
       dataIndex: 'name',
       render: (_, rule) => (
         <Space direction="vertical" size={2}>
           <Space wrap>
             <Typography.Text strong>{rule.name}</Typography.Text>
+            <Tag color={rule.enabled ? 'green' : 'default'}>{rule.enabled ? '启用' : '停用'}</Tag>
             <Tag color={alertLevelColor[rule.alertLevel]}>{rule.alertLevel}</Tag>
           </Space>
           <Typography.Text type="secondary">{rule.description || '按 CPU、内存、磁盘使用率阈值触发告警'}</Typography.Text>
@@ -240,8 +234,9 @@ export default function HostResourceMonitorPanel({ hosts }: { hosts: Host[] }) {
     },
     { title: '主机范围', width: 180, render: (_, rule) => <Typography.Text>{formatRuleHostScope(rule)}</Typography.Text> },
     { title: '指标', dataIndex: 'metrics', width: 170, render: (metrics: HostResourceMetric[]) => <Space wrap>{metrics.map((metric) => <Tag key={metric} color={metricColor[metric]}>{metricLabel[metric]}</Tag>)}</Space> },
-    { title: '阈值', width: 170, render: (_, rule) => <Space direction="vertical" size={0}><Typography.Text>使用率 ≥ <Typography.Text strong>{rule.threshold}%</Typography.Text></Typography.Text><Typography.Text type="secondary">持续 {rule.durationMinutes ?? 1} 分钟</Typography.Text><Typography.Text type="secondary">冷却 {rule.cooldownMinutes} 分钟</Typography.Text></Space> },
+    { title: '阈值', width: 150, render: (_, rule) => <Space direction="vertical" size={0}><Typography.Text>使用率 ≥ <Typography.Text strong>{rule.threshold}%</Typography.Text></Typography.Text><Typography.Text type="secondary">冷却 {rule.cooldownMinutes} 分钟</Typography.Text></Space> },
     { title: '周期', width: 260, render: (_, rule) => <Typography.Text type="secondary">{scheduleText(rule)}</Typography.Text> },
+    { title: '通知', width: 170, render: (_, rule) => <Space wrap>{rule.notification.channels.map((channel) => <Tag key={channel} color={channel === '站内告警' ? 'blue' : 'purple'}>{channel}</Tag>)}</Space> },
     { title: '触发', width: 130, render: (_, rule) => <Space direction="vertical" size={0}><Typography.Text strong>{rule.triggerCount} 次</Typography.Text><Typography.Text type="secondary">{rule.lastTriggeredAt ? formatDate(rule.lastTriggeredAt) : '未触发'}</Typography.Text></Space> },
     {
       title: '操作',
@@ -259,25 +254,26 @@ export default function HostResourceMonitorPanel({ hosts }: { hosts: Host[] }) {
 
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <Row gutter={[16, 16]}>
+      {!fixedHost && <Row gutter={[16, 16]}>
         <Col xs={24} md={6}><Card><Statistic title="资源规则总数" value={stats.total} prefix={<BellOutlined />} /></Card></Col>
         <Col xs={24} md={6}><Card><Statistic title="启用规则" value={stats.enabled} valueStyle={{ color: '#52c41a' }} /></Card></Col>
-        <Col xs={24} md={6}><Card><Statistic title="停用规则" value={stats.disabled} valueStyle={{ color: stats.disabled ? '#8c8c8c' : undefined }} /></Card></Col>
         <Col xs={24} md={6}><Card><Statistic title="触发记录" value={stats.triggered} valueStyle={{ color: stats.triggered ? '#faad14' : undefined }} /></Card></Col>
-      </Row>
+        <Col xs={24} md={6}><Card><Statistic title="高优先级" value={stats.urgent} valueStyle={{ color: stats.urgent ? '#ff4d4f' : undefined }} /></Card></Col>
+      </Row>}
 
-      <Alert showIcon type="info" message="主机资源阈值监控" description="对已纳管主机的 CPU、内存、磁盘使用率设置阈值和持续时间；任一选中指标在持续窗口内都达到阈值时触发告警，命中冷却期时不会重复刷屏。" />
+      {!fixedHost && <Alert showIcon type="info" message="主机资源阈值监控" description="对已纳管主机的 CPU、内存、磁盘使用率设置阈值；任一选中指标达到阈值时触发告警，命中冷却期时不会重复刷屏。" />}
 
-      <Card title="主机资源监控规则" extra={<Space><Radio.Group size="small" optionType="button" buttonStyle="solid" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} options={[{ label: `全部 ${stats.total}`, value: 'all' }, { label: `启用 ${stats.enabled}`, value: 'enabled' }, { label: `停用 ${stats.disabled}`, value: 'disabled' }]} /><Button icon={<ReloadOutlined />} onClick={load}>刷新</Button><PermissionGate permission={PERMISSIONS.LOGS_MANAGE}><Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建资源监控</Button></PermissionGate></Space>}>
-        <Table rowKey="id" loading={loading} columns={columns} dataSource={filteredRules} pagination={{ pageSize: 8 }} rowClassName={(rule) => rule.enabled ? '' : 'monitor-rule-disabled-row'} />
+      <Card title={fixedHost ? '该主机专属监控' : '主机资源监控规则'} extra={<Space><Button icon={<ReloadOutlined />} onClick={load}>刷新</Button><PermissionGate permission={PERMISSIONS.LOGS_MANAGE}><Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建资源监控</Button></PermissionGate></Space>}>
+        <Table rowKey="id" loading={loading} columns={columns} dataSource={visibleRules} pagination={{ pageSize: 8 }} scroll={{ x: 1300 }} locale={fixedHost ? { emptyText: '暂无该主机的专属资源监控规则' } : undefined} />
       </Card>
 
-      <Card title="最近资源监控触发记录">
+      <Card title={fixedHost ? '该主机最近资源告警' : '最近资源监控触发记录'}>
         <Table
           rowKey="id"
           loading={loading}
-          dataSource={alerts}
+          dataSource={visibleAlerts}
           pagination={{ pageSize: 6 }}
+          scroll={{ x: 1100 }}
           columns={[
             { title: '时间', dataIndex: 'createdAt', width: 190, render: (value: string) => formatDate(value) },
             { title: '采样时间', dataIndex: 'sampledAt', width: 190, render: (value: string) => formatDate(value) },
@@ -287,7 +283,7 @@ export default function HostResourceMonitorPanel({ hosts }: { hosts: Host[] }) {
             { title: '当前值', dataIndex: 'value', width: 110, render: (value: number) => <Typography.Text strong>{value}%</Typography.Text> },
             { title: '阈值', dataIndex: 'threshold', width: 100, render: (value: number) => `${value}%` },
             { title: '告警ID', dataIndex: 'alertId', render: (value: string) => <Typography.Text code>{value}</Typography.Text> },
-            { title: '通知结果', dataIndex: 'notificationResults', render: (values: string[]) => values?.length ? values.join('；') : '无外部通知' },
+            { title: '通知结果', dataIndex: 'notificationResults', render: (values: string[]) => values?.length ? values.join('；') : '站内告警' },
           ]}
         />
       </Card>
@@ -299,16 +295,16 @@ export default function HostResourceMonitorPanel({ hosts }: { hosts: Host[] }) {
             <Col span={8}><Form.Item name="enabled" label="启用状态" valuePropName="checked"><Switch checkedChildren="启用" unCheckedChildren="停用" /></Form.Item></Col>
           </Row>
           <Form.Item name="description" label="说明"><Input.TextArea rows={2} placeholder="说明该规则关注的主机范围、处理建议或升级路径" /></Form.Item>
-          <Form.Item name="hostScope" label="主机范围" rules={[{ required: true, message: '请选择主机范围' }]}>
+          {fixedHost ? <Form.Item label="主机范围"><Typography.Text>{fixedHost.ip} · {fixedHost.hostname}</Typography.Text></Form.Item> : <Form.Item name="hostScope" label="主机范围" rules={[{ required: true, message: '请选择主机范围' }]}>
             <Radio.Group optionType="button" options={[{ label: '全部主机', value: 'all' }, { label: '单台主机', value: 'single' }, { label: '多台主机', value: 'multiple' }, { label: '主机组', value: 'group' }]} />
-          </Form.Item>
-          {hostScope === 'single' && (
+          </Form.Item>}
+          {!fixedHost && hostScope === 'single' && (
             <Form.Item name="hostId" label="主机" rules={[{ required: true, message: '请选择主机' }]}><Select showSearch optionFilterProp="label" options={hostOptions} placeholder="选择主机" /></Form.Item>
           )}
-          {hostScope === 'multiple' && (
+          {!fixedHost && hostScope === 'multiple' && (
             <Form.Item name="hostIds" label="多台主机" rules={[{ required: true, message: '请选择至少一台主机' }]}><Select mode="multiple" showSearch optionFilterProp="label" options={hostOptions} placeholder="选择多台主机" /></Form.Item>
           )}
-          {hostScope === 'group' && (
+          {!fixedHost && hostScope === 'group' && (
             <Form.Item name="hostGroup" label="主机组" rules={[{ required: true, message: '请选择主机组' }]}><Select showSearch optionFilterProp="label" options={groupOptions} placeholder="选择主机组" /></Form.Item>
           )}
           <Row gutter={16}>
@@ -320,9 +316,8 @@ export default function HostResourceMonitorPanel({ hosts }: { hosts: Host[] }) {
             <Col span={12}><Form.Item name="alertLevel" label="告警级别"><Select options={['紧急', '严重', '警告', '提示'].map((level) => ({ label: level, value: level }))} /></Form.Item></Col>
           </Row>
           <Row gutter={16}>
-            <Col span={8}><Form.Item name="threshold" label="使用率阈值" rules={[{ required: true, message: '请输入阈值' }]}><InputNumber min={1} max={100} style={{ width: '100%' }} addonAfter="%" /></Form.Item></Col>
-            <Col span={8}><Form.Item name="durationMinutes" label="持续时间" tooltip="大于 1 分钟时，最近持续窗口内采样值都达到阈值才告警。"><InputNumber min={1} max={1440} style={{ width: '100%' }} addonAfter="分钟" /></Form.Item></Col>
-            <Col span={8}><Form.Item name="cooldownMinutes" label="冷却期"><InputNumber min={1} max={1440} style={{ width: '100%' }} addonAfter="分钟" /></Form.Item></Col>
+            <Col span={12}><Form.Item name="threshold" label="使用率阈值" rules={[{ required: true, message: '请输入阈值' }]}><InputNumber min={1} max={100} style={{ width: '100%' }} addonAfter="%" /></Form.Item></Col>
+            <Col span={12}><Form.Item name="cooldownMinutes" label="冷却期"><InputNumber min={1} max={1440} style={{ width: '100%' }} addonAfter="分钟" /></Form.Item></Col>
           </Row>
           <Form.Item name="daysOfWeek" label="生效周期"><Checkbox.Group options={dayOptions} /></Form.Item>
           <Card size="small" title={<Space><ClockCircleOutlined />时间段</Space>} style={{ marginBottom: 16 }}>
@@ -346,7 +341,11 @@ export default function HostResourceMonitorPanel({ hosts }: { hosts: Host[] }) {
             <Col span={10}><Form.Item name="holidayMode" label="节假日策略"><Select options={[{ label: '不判断节假日', value: 'ignore' }, { label: '仅节假日生效', value: 'include' }, { label: '排除节假日', value: 'exclude' }]} /></Form.Item></Col>
             <Col span={14}><Form.Item name="holidaysText" label="节假日日期"><Input.TextArea rows={3} placeholder={'2026-10-01\n2026-10-02'} /></Form.Item></Col>
           </Row>
-          <Form.Item name={['notification', 'receivers']} label="告警负责人"><Input placeholder="例如：基础设施 SRE 值班组、张三" /></Form.Item>
+          <Card size="small" title="通知配置">
+            <Form.Item name={['notification', 'channels']} label="通知渠道" rules={[{ required: true, message: '请选择通知渠道' }]}><Checkbox.Group options={['站内告警', '企业微信', '钉钉']} /></Form.Item>
+            <Form.Item name={['notification', 'webhookUrl']} label="企业微信/钉钉 Webhook" extra="可选覆盖；不填则使用设置页里的全局告警通知配置。"><Input placeholder="可选：填写后优先使用该规则自己的机器人 Webhook" /></Form.Item>
+            <Form.Item name={['notification', 'receivers']} label="负责人/接收人"><Input placeholder="例如：基础设施 SRE 值班群、张三" /></Form.Item>
+          </Card>
         </Form>
       </Drawer>
 
@@ -358,10 +357,10 @@ export default function HostResourceMonitorPanel({ hosts }: { hosts: Host[] }) {
             <Descriptions.Item label="说明">{selectedRule.description || '-'}</Descriptions.Item>
             <Descriptions.Item label="主机范围">{formatRuleHostScope(selectedRule, true)}</Descriptions.Item>
             <Descriptions.Item label="监控指标"><Space wrap>{selectedRule.metrics.map((metric) => <Tag key={metric} color={metricColor[metric]}>{metricLabel[metric]}</Tag>)}</Space></Descriptions.Item>
-            <Descriptions.Item label="触发条件">任一选中指标使用率持续 {selectedRule.durationMinutes ?? 1} 分钟 ≥ {selectedRule.threshold}%</Descriptions.Item>
+            <Descriptions.Item label="触发条件">任一选中指标使用率 ≥ {selectedRule.threshold}%</Descriptions.Item>
             <Descriptions.Item label="冷却期">{selectedRule.cooldownMinutes} 分钟</Descriptions.Item>
             <Descriptions.Item label="周期">{scheduleText(selectedRule)}</Descriptions.Item>
-            <Descriptions.Item label="告警负责人">{selectedRule.notification.receivers || '未指定'}</Descriptions.Item>
+            <Descriptions.Item label="通知">{selectedRule.notification.channels.join('、')}；{selectedRule.notification.receivers || '未指定接收人'}</Descriptions.Item>
             <Descriptions.Item label="最近评估">{formatDate(selectedRule.lastEvaluatedAt)}</Descriptions.Item>
             <Descriptions.Item label="最近触发">{selectedRule.lastTriggeredAt ? formatDate(selectedRule.lastTriggeredAt) : '未触发'}；累计 {selectedRule.triggerCount} 次</Descriptions.Item>
           </Descriptions>

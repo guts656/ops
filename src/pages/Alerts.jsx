@@ -102,7 +102,7 @@ export default function Alerts() {
             label: '告警列表',
             children: (
               <Flex vertical gap="middle">
-                <AlertFilters filters={filters} loading={loading} onChange={setFilters} onSearch={() => load()} />
+                <AlertFilters filters={filters} loading={loading} onChange={setFilters} onSearch={() => load({ page: 1 })} />
                 <Card title="告警列表" extra={<Typography.Text type="secondary">默认隐藏已抑制告警</Typography.Text>}>
                   <Spin spinning={loading}>
                     <AlertList

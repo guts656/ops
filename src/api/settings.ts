@@ -1,4 +1,4 @@
-import type { DashboardTradingSessionSettings, OutboundNotificationSettings, OutboundNotificationTestResult, ServiceHealthSettings } from '../types/settings'
+import type { DashboardTradingSessionSettings, OutboundNotificationSettings, OutboundNotificationTestResult, RetentionSettings, ServiceHealthSettings } from '../types/settings'
 import { http } from './http'
 
 export async function getOutboundNotificationSettings(): Promise<OutboundNotificationSettings> {
@@ -34,4 +34,54 @@ export async function getServiceHealthSettings(): Promise<ServiceHealthSettings>
 export async function saveServiceHealthSettings(values: ServiceHealthSettings): Promise<ServiceHealthSettings> {
   const response = await http.put<{ data: ServiceHealthSettings }>('/settings/service-health', values)
   return response.data.data
+}
+
+export async function getRetentionSettings(): Promise<RetentionSettings> {
+  const response = await http.get<{ data: RetentionSettings }>('/settings/data-retention')
+  return response.data.data
+}
+
+export async function saveRetentionSettings(values: RetentionSettings): Promise<RetentionSettings> {
+  const response = await http.put<{ data: RetentionSettings }>('/settings/data-retention', values)
+  return response.data.data
+}
+
+export interface PlatformStatus {
+  status: string
+  uptimeSeconds: number
+  memoryRssMb: number
+  databaseSizeMb: number
+  counts: { logs: number; metrics: number; alerts: number; pendingJobs: number }
+  schedulers: Record<string, { running: boolean; lastStartedAt?: string; lastSuccessAt?: string; lastError?: string; skippedLocks: number }>
+  tasks: Array<{ key: string; name: string; health: string; lastSucceededAt?: string; lastError?: string; runCount: number; failureCount: number }>
+  checkedAt: string
+}
+
+export async function getPlatformStatus(): Promise<PlatformStatus> {
+  const response = await http.get<{ data: PlatformStatus }>('/settings/platform-status')
+  return response.data.data
+}
+
+export interface WebhookCredential {
+  id: string
+  source: string
+  label: string
+  createdAt: string
+  expiresAt?: string
+  revokedAt?: string
+  lastUsedAt?: string
+}
+
+export async function listWebhookCredentials(): Promise<WebhookCredential[]> {
+  const response = await http.get<{ data: WebhookCredential[] }>('/settings/webhook-tokens')
+  return response.data.data
+}
+
+export async function createWebhookCredential(values: { source: string; label: string; expiresAt?: string }): Promise<WebhookCredential & { token: string }> {
+  const response = await http.post<{ data: WebhookCredential & { token: string } }>('/settings/webhook-tokens', values)
+  return response.data.data
+}
+
+export async function revokeWebhookCredential(id: string): Promise<void> {
+  await http.delete(`/settings/webhook-tokens/${id}`)
 }

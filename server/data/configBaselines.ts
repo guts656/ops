@@ -9,7 +9,9 @@ export interface ConfigBaselineInput {
   name: string
   description?: string
   enabled?: boolean
-  hostId: string
+  hostId?: string
+  hostIds?: string[]
+  hostGroup?: string
   targetDirectory: string
   fileName: string
   expectedMd5?: string
@@ -20,7 +22,7 @@ export interface ConfigBaselineInput {
   alertLevel?: string
 }
 
-const hostSelect = { id: true, ip: true, hostname: true, os: true, status: true, agentStatus: true, agentVersion: true }
+const hostSelect = { id: true, ip: true, hostname: true, os: true, status: true, agentStatus: true, agentVersion: true, group: true }
 const baselineInclude = { host: { select: hostSelect } }
 
 function normalizeMd5(value?: string) {
@@ -35,14 +37,14 @@ function expectedMd5(input: ConfigBaselineInput) {
   return value
 }
 
-function inputData(input: ConfigBaselineInput, createdBy?: string) {
+function inputData(input: ConfigBaselineInput, hostId: string, createdBy?: string) {
   const content = input.expectedContentBase64
   if (content !== undefined && Buffer.byteLength(content, 'base64') > 1024 * 1024) throw new Error('基线文件不能超过 1MB')
   return {
     name: input.name.trim(),
     description: input.description?.trim() || '',
     enabled: input.enabled !== false,
-    hostId: input.hostId,
+    hostId,
     targetDirectory: input.targetDirectory.trim(),
     fileName: input.fileName.trim(),
     expectedMd5: expectedMd5(input),
@@ -72,12 +74,21 @@ export async function listConfigBaselineChecks(baselineId?: string) {
 }
 
 export async function createConfigBaseline(input: ConfigBaselineInput, operator: string) {
-  const item = await prisma.configBaseline.create({ data: inputData(input, operator), include: baselineInclude })
-  return toBaseline(item)
+  const requestedHostIds = input.hostIds ?? (input.hostId ? [input.hostId] : [])
+  const explicitHostIds = Array.from(new Set(requestedHostIds.filter(Boolean)))
+  const group = input.hostGroup?.trim()
+  const groupHosts = group
+    ? await prisma.host.findMany({ where: { group }, select: { id: true }, orderBy: { ip: 'asc' } })
+    : []
+  const hostIds = Array.from(new Set([...explicitHostIds, ...groupHosts.map((host) => host.id)]))
+  if (!hostIds.length) throw new Error(group ? `主机组“${group}”暂无纳管主机` : '请选择至少一台主机或主机组')
+  const items = await prisma.$transaction(hostIds.map((hostId) => prisma.configBaseline.create({ data: inputData(input, hostId, operator), include: baselineInclude })))
+  return items.map(toBaseline)
 }
 
 export async function updateConfigBaseline(id: string, input: ConfigBaselineInput) {
-  const item = await prisma.configBaseline.update({ where: { id }, data: inputData(input), include: baselineInclude })
+  if (!input.hostId) throw new Error('编辑配置基线时必须指定主机')
+  const item = await prisma.configBaseline.update({ where: { id }, data: inputData(input, input.hostId), include: baselineInclude })
   return toBaseline(item)
 }
 

@@ -3,9 +3,9 @@ export interface InspectionTemplate { id: string; name: string; description: str
 export interface InspectionRunItem { id: string; checkKey: string; name: string; category: string; status: InspectionStatus; detail: string; evidence: Record<string, unknown> }
 export interface InspectionRun { id: string; templateId?: string; templateName: string; status: InspectionStatus; summary: string; operator: string; startedAt: string; completedAt?: string; items: InspectionRunItem[] }
 
-export interface AssuranceHost { id: string; ip: string; hostname: string; os: 'Linux' | 'Windows'; status?: string; agentStatus?: string; agentVersion?: string }
+export interface AssuranceHost { id: string; ip: string; hostname: string; os: 'Linux' | 'Windows'; group?: string; status?: string; agentStatus?: string; agentVersion?: string }
 export type BaselineStatus = 'unknown' | 'running' | 'compliant' | 'drift' | 'error'
-export interface ConfigBaselineInput { name: string; description?: string; enabled?: boolean; hostId: string; targetDirectory: string; fileName: string; expectedMd5?: string; expectedContentBase64?: string; maxFileSize?: number; intervalMinutes?: number; cooldownMinutes?: number; alertLevel?: '紧急' | '严重' | '警告' | '提示' }
+export interface ConfigBaselineInput { name: string; description?: string; enabled?: boolean; hostId?: string; hostIds?: string[]; hostGroup?: string; targetDirectory: string; fileName: string; expectedMd5?: string; expectedContentBase64?: string; maxFileSize?: number; intervalMinutes?: number; cooldownMinutes?: number; alertLevel?: '紧急' | '严重' | '警告' | '提示' }
 export interface ConfigBaseline extends ConfigBaselineInput { id: string; expectedMd5: string; host: AssuranceHost; lastCheckedAt?: string; lastTriggeredAt?: string; lastStatus: BaselineStatus; lastActualMd5?: string; lastError?: string; createdBy: string; createdAt: string; updatedAt: string }
 export interface ConfigBaselineCheck { id: string; baselineId: string; batchJobId?: string; status: BaselineStatus; expectedMd5: string; actualMd5?: string; detail: string; errorMessage?: string; alertId?: string; notificationResults: string[]; startedAt: string; completedAt?: string; baseline: ConfigBaseline }
 

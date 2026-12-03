@@ -1,4 +1,4 @@
-export type NotificationType = 'alert' | 'self_healing' | 'webhook' | 'system'
+export type NotificationType = 'alert' | 'self_healing' | 'webhook' | 'system' | 'plane_purple_card'
 export type NotificationLevel = 'info' | 'success' | 'warning' | 'error'
 
 export interface NotificationItem {

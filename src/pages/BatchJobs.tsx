@@ -1,17 +1,19 @@
-import { CodeOutlined, DownloadOutlined, FileAddOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
-import { Alert, Button, Card, Col, Flex, Form, Input, InputNumber, Modal, Progress, Radio, Row, Select, Space, Statistic, Table, Tabs, Tag, Typography, Upload, message } from 'antd'
+import { CodeOutlined, DownloadOutlined, FileAddOutlined, ReloadOutlined, RetweetOutlined, UploadOutlined } from '@ant-design/icons'
+import { Alert, Button, Card, Col, Flex, Form, Input, InputNumber, Modal, Popconfirm, Progress, Radio, Row, Select, Space, Statistic, Table, Tabs, Tag, Typography, Upload, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import type { UploadFile } from 'antd/es/upload/interface'
 import { useEffect, useMemo, useState } from 'react'
 import PermissionGate from '../components/auth/PermissionGate'
-import { createBatchJob, downloadBatchArtifact, listBatchJobs } from '../api/batchJobs'
+import { approveBatchJob, createBatchJob, downloadBatchArtifact, listBatchJobs, rejectBatchJob, rerunFailedBatchJob, rollbackBatchJob } from '../api/batchJobs'
+import { resolvePlaneChange } from '../api/externalChanges'
 import { queryHosts } from '../api/hosts'
 import { PERMISSIONS } from '../config/permissions'
 import type { BatchJob, BatchJobTarget, BatchJobType, CreateBatchJobValues } from '../types/batchJob'
 import type { Host } from '../types/host'
 import { getErrorMessage } from '../api/http'
+import { useAuthStore } from '../stores/authStore'
 
-const statusColor: Record<string, string> = { running: 'blue', success: 'green', failed: 'red', partial: 'gold' }
+const statusColor: Record<string, string> = { pending_approval: 'orange', rejected: 'default', running: 'blue', success: 'green', failed: 'red', partial: 'gold' }
 const typeLabel: Record<BatchJobType, string> = { upload_file: '批量上传文件', run_script: '批量执行脚本', compare_file: '小文件对比', download_file: '小文件下载' }
 const MAX_UPLOAD_FILE_SIZE = 5 * 1024 * 1024
 const DEFAULT_FILE_READ_LIMIT = 1024 * 1024
@@ -23,6 +25,8 @@ function outputText(value: string) {
 }
 
 function statusText(value: string) {
+  if (value === 'pending_approval') return '待审批'
+  if (value === 'rejected') return '已拒绝'
   if (value === 'running') return '执行中'
   if (value === 'success') return '成功'
   if (value === 'failed') return '失败'
@@ -107,12 +111,17 @@ function bytesOf(stdout: string) {
 }
 
 export default function BatchJobs() {
+  const currentUserId = useAuthStore((state) => state.user?.id)
   const [jobs, setJobs] = useState<BatchJob[]>([])
   const [hosts, setHosts] = useState<Host[]>([])
   const [loading, setLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [rerunningJobId, setRerunningJobId] = useState<string>()
   const [modalOpen, setModalOpen] = useState(false)
   const [selectedJob, setSelectedJob] = useState<BatchJob>()
+  const [changeLookupLoading, setChangeLookupLoading] = useState(false)
+  const [changePreview, setChangePreview] = useState<BatchJob['externalChange']>()
+  const [changeLookupError, setChangeLookupError] = useState('')
   const [fileList, setFileList] = useState<UploadFile[]>([])
   const [selectedFile, setSelectedFile] = useState<File>()
   const [form] = Form.useForm<CreateBatchJobValues>()
@@ -122,6 +131,25 @@ export default function BatchJobs() {
   const targetHosts = useMemo(() => hosts.filter((host) => host.os === targetOs), [hosts, targetOs])
   const selectableHosts = useMemo(() => targetHosts.filter((host) => canUseBatchHostForType(host, jobType)), [targetHosts, jobType])
   const hostGroups = useMemo(() => Array.from(new Set(selectableHosts.map((host) => host.group).filter(Boolean))).sort(), [selectableHosts])
+
+  const lookupChange = async (value?: string) => {
+    const key = value?.trim() || form.getFieldValue('externalChangeKey')?.trim()
+    if (!key) {
+      setChangePreview(undefined)
+      setChangeLookupError('')
+      return
+    }
+    setChangeLookupLoading(true)
+    setChangeLookupError('')
+    try {
+      setChangePreview(await resolvePlaneChange(key))
+    } catch (error) {
+      setChangePreview(undefined)
+      setChangeLookupError(getErrorMessage(error, 'Plane 变更单查询失败'))
+    } finally {
+      setChangeLookupLoading(false)
+    }
+  }
 
   const load = async () => {
     setLoading(true)
@@ -140,7 +168,7 @@ export default function BatchJobs() {
   }, [])
 
   useEffect(() => {
-    if (!jobs.some((job) => job.status === 'running')) return undefined
+    if (!jobs.some((job) => job.status === 'running' || job.rollbackStatus === 'running')) return undefined
     const timer = window.setInterval(() => void load(), 5000)
     return () => window.clearInterval(timer)
   }, [jobs])
@@ -172,6 +200,8 @@ export default function BatchJobs() {
       form.resetFields()
       setFileList([])
       setSelectedFile(undefined)
+      setChangePreview(undefined)
+      setChangeLookupError('')
       await load()
       setSelectedJob(job)
     } catch (error) {
@@ -180,6 +210,61 @@ export default function BatchJobs() {
       setSubmitting(false)
     }
   }
+
+  const submitFailedRerun = async (job: BatchJob) => {
+    setRerunningJobId(job.id)
+    try {
+      const rerun = await rerunFailedBatchJob(job.id)
+      message.success(`已提交 ${rerun.totalTargets} 台失败主机重跑`)
+      await load()
+      setSelectedJob(rerun)
+    } catch (error) {
+      message.error(getErrorMessage(error, '失败主机重跑提交失败'))
+    } finally {
+      setRerunningJobId(undefined)
+    }
+  }
+
+  const actOnJob = async (action: (id: string) => Promise<BatchJob>, id: string, successText: string) => {
+    try {
+      const updated = await action(id)
+      message.success(successText)
+      await load()
+      setSelectedJob(updated)
+    } catch (error) { message.error(getErrorMessage(error, '操作失败')) }
+  }
+
+  const approvalButtons = (job: BatchJob) => job.status === 'pending_approval' && job.requestedById !== currentUserId ? <PermissionGate permission={PERMISSIONS.BATCH_EXECUTE}>
+    <Popconfirm title="批准执行该批处理任务？" onConfirm={() => void actOnJob(approveBatchJob, job.id, '已批准，任务开始执行')}><Button size="small" type="primary">批准</Button></Popconfirm>
+    <Popconfirm title="拒绝该批处理任务？" onConfirm={() => void actOnJob(rejectBatchJob, job.id, '已拒绝')}><Button size="small" danger>拒绝</Button></Popconfirm>
+  </PermissionGate> : null
+
+  const rollbackButton = (job: BatchJob) => ['upload_file', 'run_script'].includes(job.type) && ['success', 'partial', 'failed'].includes(job.status) && job.successTargets > 0 && !job.rollbackStatus ? <PermissionGate permission={PERMISSIONS.BATCH_EXECUTE}>
+    <Popconfirm title="执行回滚？" description="仅回滚此前执行成功的主机。" onConfirm={() => void actOnJob(rollbackBatchJob, job.id, '回滚已开始')}><Button size="small">回滚</Button></Popconfirm>
+  </PermissionGate> : null
+
+  const confirmFailedRerun = (job: BatchJob) => {
+    Modal.confirm({
+      title: `确认重跑 ${job.failedTargets} 台失败主机？`,
+      content: (
+        <Space direction="vertical">
+          <Typography.Text>任务类型：{typeLabel[job.type]}</Typography.Text>
+          <Typography.Text type="danger">远程超时或 API 中断不代表命令未执行，失败主机可能已经产生部分副作用。请先确认目标状态，并确保脚本或操作可以安全重复执行。</Typography.Text>
+          <Typography.Text type="secondary">重复请求会返回同一重跑任务，不会再次创建执行。</Typography.Text>
+        </Space>
+      ),
+      okText: '确认重跑',
+      cancelText: '取消',
+      okButtonProps: { danger: job.type === 'run_script' },
+      onOk: () => submitFailedRerun(job),
+    })
+  }
+
+  const rerunButton = (job: BatchJob) => job.status !== 'running' && job.failedTargets > 0 ? (
+    <PermissionGate permission={PERMISSIONS.BATCH_EXECUTE}>
+      <Button type="link" icon={<RetweetOutlined />} loading={rerunningJobId === job.id} disabled={Boolean(rerunningJobId && rerunningJobId !== job.id)} onClick={() => confirmFailedRerun(job)}>重跑失败主机</Button>
+    </PermissionGate>
+  ) : null
 
   const jobColumns: ColumnsType<BatchJob> = [
     { title: '任务名称', dataIndex: 'name', render: (_, record) => <Space direction="vertical" size={0}><Typography.Text strong>{record.name}</Typography.Text><Typography.Text type="secondary">{typeLabel[record.type]}</Typography.Text></Space> },
@@ -195,7 +280,8 @@ export default function BatchJobs() {
     { title: '操作人', dataIndex: 'operator' },
     { title: '开始时间', dataIndex: 'startedAt', width: 180 },
     { title: '摘要', dataIndex: 'summary' },
-    { title: '操作', width: 100, render: (_, record) => <Button type="link" onClick={() => setSelectedJob(record)}>日志</Button> },
+    { title: '变更单', width: 140, render: (_, record) => record.externalChange ? <a href={record.externalChange.url} target="_blank" rel="noreferrer">{record.externalChange.externalKey}</a> : '-' },
+    { title: '操作', width: 290, render: (_, record) => <Space wrap><Button type="link" onClick={() => setSelectedJob(record)}>日志</Button>{approvalButtons(record)}{rollbackButton(record)}{rerunButton(record)}</Space> },
   ]
 
   const targetColumns: ColumnsType<BatchJobTarget> = [
@@ -296,6 +382,11 @@ export default function BatchJobs() {
         <Form form={form} layout="vertical" initialValues={{ type: 'upload_file', targetMode: 'hosts', targetOs: 'Linux', maxFileSize: DEFAULT_FILE_READ_LIMIT }} onFinish={submit}>
           <Form.Item name="name" label="任务名称" rules={[{ required: true, message: '请输入任务名称' }]}><Input placeholder="例如：批量对比配置文件" /></Form.Item>
           <Form.Item name="type" label="任务类型" rules={[{ required: true }]}><Radio.Group optionType="button" buttonStyle="solid" options={[{ label: '批量上传文件', value: 'upload_file' }, { label: '批量执行脚本', value: 'run_script' }, { label: '小文件对比', value: 'compare_file' }, { label: '小文件下载', value: 'download_file' }]} /></Form.Item>
+          <Form.Item name="externalChangeKey" label="外部变更单（Plane）" extra="关联后，后端会在执行前校验变更单状态；仅当全部执行成功时才向 Plane 回复结果，失败或部分失败只在平台显示。">
+            <Input.Search placeholder="例如 OPS-123" enterButton="校验" loading={changeLookupLoading} onSearch={lookupChange} />
+          </Form.Item>
+          {changePreview && <Alert type="success" showIcon message={<Space><Typography.Text strong>{changePreview.externalKey}</Typography.Text><Typography.Text>{changePreview.title}</Typography.Text></Space>} description={<Space wrap><Tag color="blue">状态组：{changePreview.stateGroup || '未提供'}</Tag>{changePreview.approvalStatus && <Tag color="green">审批：{changePreview.approvalStatus}</Tag>}<a href={changePreview.url} target="_blank" rel="noreferrer">打开 Plane</a></Space>} style={{ marginBottom: 16 }} />}
+          {changeLookupError && <Alert type="error" showIcon message="变更单校验失败" description={changeLookupError} style={{ marginBottom: 16 }} />}
           <Form.Item name="targetOs" label="目标系统" rules={[{ required: true }]}><Radio.Group optionType="button" buttonStyle="solid" onChange={() => form.setFieldsValue({ hostIds: [], hostGroup: undefined })} options={[{ label: 'Linux', value: 'Linux' }, { label: 'Windows', value: 'Windows' }]} /></Form.Item>
           <Form.Item name="targetMode" label="目标范围" rules={[{ required: true }]}><Radio.Group optionType="button" buttonStyle="solid" onChange={() => form.setFieldsValue({ hostIds: [], hostGroup: undefined })} options={[{ label: '指定主机', value: 'hosts' }, { label: '主机组', value: 'group' }]} /></Form.Item>
           {targetMode === 'hosts' ? (
@@ -356,29 +447,35 @@ export default function BatchJobs() {
                 </Form.Item>
               )}
             </>
-          ) : (
-            <Form.Item name="script" label="脚本内容" rules={[{ required: true, message: '请输入脚本内容' }]}>
-              <Input.TextArea rows={10} placeholder={targetOs === 'Windows' ? 'Write-Output $env:COMPUTERNAME\nGet-Date\nGet-PSDrive C' : '#!/bin/bash\nset -e\nhostname\ndf -h /'} />
-            </Form.Item>
-          )}
+          ) : (<>
+            <Form.Item name="script" label="脚本内容" rules={[{ required: true, message: '请输入脚本内容' }]}><Input.TextArea rows={10} placeholder={targetOs === 'Windows' ? 'Write-Output $env:COMPUTERNAME\nGet-Date\nGet-PSDrive C' : '#!/bin/bash\nset -e\nhostname\ndf -h /'} /></Form.Item>
+            <Form.Item name="rollbackScript" label="回滚脚本" rules={[{ required: true, message: '请输入回滚脚本' }]}><Input.TextArea rows={5} /></Form.Item>
+          </>)}
         </Form>
       </Modal>
 
-      <Modal title={selectedJob ? `执行日志：${selectedJob.name}` : '执行日志'} open={Boolean(selectedJob)} onCancel={() => setSelectedJob(undefined)} footer={null} width={1200}>
+      <Modal
+        title={selectedJob ? `执行日志：${selectedJob.name}` : '执行日志'}
+        open={Boolean(selectedJob)}
+        onCancel={() => setSelectedJob(undefined)}
+        footer={selectedJob ? <Space>{approvalButtons(selectedJob)}{rollbackButton(selectedJob)}{rerunButton(selectedJob)}<Button onClick={() => setSelectedJob(undefined)}>关闭</Button></Space> : null}
+        width={1200}
+      >
         {selectedJob && (
           <Tabs items={[{
             key: 'results',
             label: '执行结果',
             children: (
               <Space direction="vertical" style={{ width: '100%' }}>
-                <Alert showIcon type={selectedJob.status === 'failed' ? 'error' : selectedJob.status === 'partial' ? 'warning' : selectedJob.status === 'running' ? 'info' : 'success'} message={`${statusText(selectedJob.status)}：${selectedJob.summary}`} description={selectedJob.status === 'running' ? '任务执行中，页面会每 5 秒自动刷新。' : '这里直接展示每台主机的 stdout/stderr；原始明细日志仍保留在“主机明细”页签。'} />
+                <Alert showIcon type={selectedJob.status === 'failed' ? 'error' : selectedJob.status === 'partial' || selectedJob.status === 'pending_approval' ? 'warning' : selectedJob.status === 'running' ? 'info' : 'success'} message={`${statusText(selectedJob.status)}：${selectedJob.summary}`} description={selectedJob.rollbackStatus ? `回滚状态：${selectedJob.rollbackStatus}` : selectedJob.status === 'running' ? '任务执行中，页面会每 5 秒自动刷新。' : undefined} />
+                {selectedJob.externalChange && <a href={selectedJob.externalChange.url} target="_blank" rel="noreferrer">Plane 变更单：{selectedJob.externalChange.externalKey} · {selectedJob.externalChange.title}</a>}
                 <Table rowKey="id" columns={resultColumns} dataSource={selectedTargets} pagination={false} />
               </Space>
             ),
           }, {
             key: 'targets',
             label: '主机明细/日志',
-            children: <Table rowKey="id" columns={targetColumns} dataSource={selectedTargets} pagination={false} expandable={{ expandedRowRender: (record) => <Space direction="vertical" style={{ width: '100%' }}><Typography.Text strong>stdout</Typography.Text><pre className="self-healing-log">{outputText(record.stdout)}</pre><Typography.Text strong>stderr</Typography.Text><pre className="self-healing-log">{outputText(record.stderr)}</pre></Space> }} />,
+            children: <Table rowKey="id" columns={targetColumns} dataSource={selectedTargets} pagination={false} expandable={{ expandedRowRender: (record) => <Space direction="vertical" style={{ width: '100%' }}><Typography.Text strong>stdout</Typography.Text><pre className="self-healing-log">{outputText(record.stdout)}</pre><Typography.Text strong>stderr</Typography.Text><pre className="self-healing-log">{outputText(record.stderr)}</pre>{record.rollbackStatus && <Typography.Text>回滚：{record.rollbackStatus} {record.rollbackSummary}</Typography.Text>}</Space> }} />,
           }, {
             key: 'script',
             label: '脚本/参数',

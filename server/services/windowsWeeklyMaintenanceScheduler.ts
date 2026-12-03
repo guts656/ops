@@ -86,7 +86,7 @@ export function startWindowsWeeklyMaintenanceScheduler() {
     running = true
     try {
       const result = await trackPlatformTaskRun('windows-maintenance', evaluateWindowsWeeklyMaintenance)
-      if (result.entered || result.exited) console.log('Windows weekly maintenance:', result)
+      if (result && (result.entered || result.exited)) console.log('Windows weekly maintenance:', result)
     } catch (error) {
       console.error('Windows weekly maintenance scheduler failed:', error)
     } finally {

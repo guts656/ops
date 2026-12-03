@@ -4,7 +4,7 @@ import { PERMISSIONS } from '../config/permissions.ts'
 import { getHostContainers } from '../data/hostContainers.ts'
 import { deleteLogCollectionRule, getLogCollectionRules, saveLogCollectionRule } from '../data/logCollectionRules.ts'
 import { getHostLogCollectionStatus } from '../data/logCollectionStatus.ts'
-import { addHosts, createWindowsOfflineAgentPackage, deleteHost, deleteHostServiceRecord, diagnoseAgentBackend, disableHostPullCredential, getHost, getHostAgentJobs, getHostAuditLogs, getHostOptions, getHostResourceTrend, ignoreHostServiceRecord, pullHostMetrics, queryHosts, queueAgentUpdateJobs, refreshHostInfo, remanageHost, reinstallAgent, repairAgentBackendRoutes, restartAgent, restartHostService, saveHostPullCredential, setHostMaintenance, startHostService, stopHostService, testHostConnection, updateHost } from '../data/hosts.ts'
+import { addHosts, createWindowsOfflineAgentPackage, deleteHost, deleteHostServiceRecord, diagnoseAgentBackend, disableHostPullCredential, getHost, getHostAgentJobs, getHostAuditLogs, getHostOptions, getHostResourceTrend, ignoreHostServiceRecord, pullHostMetrics, queryHosts, queueAgentUpdateJobs, refreshHostInfo, remanageHost, reinstallAgent, repairAgentBackendRoutes, restartAgent, restartHostService, revokeHostAgentToken, saveHostPullCredential, setHostMaintenance, startHostService, stopHostService, testHostConnection, updateHost } from '../data/hosts.ts'
 import { getHostServiceEvents, getHostServices } from '../data/hostServices.ts'
 import { authenticate } from '../middleware/authenticate.ts'
 import { requirePermission } from '../middleware/requirePermission.ts'
@@ -75,6 +75,7 @@ const maintenanceSchema = z.object({
   enabled: z.boolean(),
   reason: z.string().trim().optional(),
   until: z.string().datetime().optional().or(z.literal('')),
+  externalChangeKey: z.string().trim().max(80).optional(),
 })
 const logCollectionRuleSchema = z.object({
   scope: z.enum(['host', 'group']),
@@ -156,7 +157,8 @@ router.post('/agent-update-jobs', requirePermission(PERMISSIONS.HOSTS_AGENT), as
 
 router.get('/:id/resource-trend', requirePermission(PERMISSIONS.HOSTS_VIEW), async (req, res, next) => {
   try {
-    res.json({ data: await getHostResourceTrend(paramId(req.params.id)) })
+    const { page, pageSize } = z.object({ page: z.coerce.number().int().positive().max(100000).default(1), pageSize: z.coerce.number().int().positive().max(500).default(100) }).parse(req.query)
+    res.json(await getHostResourceTrend(paramId(req.params.id), page, pageSize))
   } catch (error) {
     next(error)
   }
@@ -423,6 +425,14 @@ router.post('/:id/restart-agent', requirePermission(PERMISSIONS.HOSTS_AGENT), as
   } catch (error) {
     next(error)
   }
+})
+
+router.post('/:id/revoke-agent-token', requirePermission(PERMISSIONS.HOSTS_AGENT), async (req: AuthRequest, res, next) => {
+  try {
+    const updated = await revokeHostAgentToken(paramId(req.params.id), req.user!.displayName)
+    if (!updated) return res.status(404).json({ message: '主机不存在' })
+    res.json({ data: updated })
+  } catch (error) { next(error) }
 })
 
 export default router

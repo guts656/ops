@@ -217,6 +217,20 @@ model AlertWebhookLog {
   @@map("alert_webhook_logs")
 }
 
+model WebhookCredential {
+  id         String    @id @default(cuid())
+  source     String
+  label      String
+  tokenHash  String    @unique @map("token_hash")
+  expiresAt  DateTime? @map("expires_at")
+  revokedAt  DateTime? @map("revoked_at")
+  lastUsedAt DateTime? @map("last_used_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@index([source, revokedAt])
+  @@map("webhook_credentials")
+}
+
 model Notification {
   id         String   @id @default(cuid())
   type       String
@@ -637,11 +651,14 @@ model Host {
   agentTokenVersion Int                @default(1) @map("agent_token_version")
   lastMetricAt     DateTime?           @map("last_metric_at")
   uptimeSeconds    Int?                @map("uptime_seconds")
+  hardware         Json?
   maintenanceEnabled Boolean           @default(false) @map("maintenance_enabled")
   maintenanceReason String?            @map("maintenance_reason")
   maintenanceUntil DateTime?           @map("maintenance_until")
   maintenanceStartedAt DateTime?       @map("maintenance_started_at")
   maintenanceOperator String?          @map("maintenance_operator")
+  maintenanceChangeId String?          @map("maintenance_change_id")
+  maintenanceChange ExternalChange?     @relation("HostMaintenanceChange", fields: [maintenanceChangeId], references: [id], onDelete: SetNull)
   resourcePoints   HostResourcePoint[]
   agentJobs        HostAgentJob[]
   services         HostService[]
@@ -660,6 +677,7 @@ model Host {
   updatedAt        DateTime            @updatedAt @map("updated_at")
 
   @@index([maintenanceEnabled, maintenanceUntil])
+  @@index([maintenanceChangeId])
   @@map("hosts")
 }
 
@@ -1088,27 +1106,42 @@ model TopologyEdge {
 }
 
 model BatchJob {
-  id              String           @id
-  name            String
-  type            String
-  status          String
-  operator        String
-  targetDirectory String?          @map("target_directory")
-  fileName        String?          @map("file_name")
-  fileSize        Int?             @map("file_size")
-  script          String?
-  params          Json?
-  startedAt       DateTime         @default(now()) @map("started_at")
-  completedAt     DateTime?        @map("completed_at")
-  summary         String
-  targets         BatchJobTarget[]
-  artifacts       BatchJobArtifact[]
-  createdAt       DateTime         @default(now()) @map("created_at")
-  updatedAt       DateTime         @updatedAt @map("updated_at")
+  id                  String           @id
+  name                String
+  type                String
+  status              String
+  operator            String
+  requestedById       String?          @map("requested_by_id")
+  approvedBy          String?          @map("approved_by")
+  approvedAt          DateTime?        @map("approved_at")
+  rollbackScript      String?          @map("rollback_script")
+  rollbackStatus      String?          @map("rollback_status")
+  rollbackAt          DateTime?        @map("rollback_at")
+  targetDirectory     String?          @map("target_directory")
+  fileName            String?          @map("file_name")
+  fileSize            Int?             @map("file_size")
+  script              String?
+  params              Json?
+  externalChangeId    String?          @map("external_change_id")
+  externalChange      ExternalChange?  @relation(fields: [externalChangeId], references: [id], onDelete: SetNull)
+  retryOfJobId        String?          @unique @map("retry_of_job_id")
+  sourceFilePath      String?          @map("source_file_path")
+  sourceFileExpiresAt DateTime?        @map("source_file_expires_at")
+  startedAt           DateTime         @default(now()) @map("started_at")
+  completedAt         DateTime?        @map("completed_at")
+  summary             String
+  retryOfJob          BatchJob?        @relation("BatchJobRetry", fields: [retryOfJobId], references: [id], onDelete: SetNull)
+  retryJob            BatchJob?        @relation("BatchJobRetry")
+  targets             BatchJobTarget[]
+  artifacts           BatchJobArtifact[]
+  createdAt           DateTime         @default(now()) @map("created_at")
+  updatedAt           DateTime         @updatedAt @map("updated_at")
 
   @@index([status])
   @@index([type])
   @@index([startedAt])
+  @@index([sourceFileExpiresAt])
+  @@index([externalChangeId])
   @@map("batch_jobs")
 }
 
@@ -1124,6 +1157,9 @@ model BatchJobTarget {
   stdout      String    @default("")
   stderr      String    @default("")
   summary     String
+  backupPath  String?   @map("backup_path")
+  rollbackStatus String? @map("rollback_status")
+  rollbackSummary String? @map("rollback_summary")
   startedAt   DateTime  @default(now()) @map("started_at")
   completedAt DateTime? @map("completed_at")
   job         BatchJob  @relation(fields: [jobId], references: [id], onDelete: Cascade)
@@ -1141,7 +1177,7 @@ model BatchJobTarget {
 model BatchJobArtifact {
   id         String         @id
   jobId      String         @map("job_id")
-  targetId   String         @map("target_id")
+  targetId   String         @unique @map("target_id")
   hostId     String         @map("host_id")
   fileName   String         @map("file_name")
   remotePath String         @map("remote_path")
@@ -1155,7 +1191,6 @@ model BatchJobArtifact {
   createdAt  DateTime       @default(now()) @map("created_at")
 
   @@index([jobId])
-  @@index([targetId])
   @@index([hostId])
   @@map("batch_job_artifacts")
 }
@@ -1195,6 +1230,7 @@ model SelfHealingRule {
   enabled            Boolean                @default(true)
   autoExecute        Boolean                @default(false) @map("auto_execute")
   executionMode      String                 @default("safe") @map("execution_mode")
+  scope              Json                   @default("{}")
   triggerCount       Int                    @default(0) @map("trigger_count")
   successRate        Int                    @default(100) @map("success_rate")
   lastExecutedAt     String                 @default("尚未执行") @map("last_executed_at")
@@ -1203,11 +1239,35 @@ model SelfHealingRule {
   actions            Json
   notification       Json
   executions         SelfHealingExecution[]
+  approvals          SelfHealingApproval[]
   alertHandlingRules AlertHandlingRule[]
   createdAt          DateTime               @default(now()) @map("created_at")
   updatedAt          DateTime               @updatedAt @map("updated_at")
 
   @@map("self_healing_rules")
+}
+
+model SelfHealingApproval {
+  id              String          @id @default(cuid())
+  ruleId          String          @map("rule_id")
+  ruleName        String          @map("rule_name")
+  service         String
+  context         Json
+  status          String          @default("pending")
+  approvedBy      String?         @map("approved_by")
+  approvedAt      DateTime?       @map("approved_at")
+  executionId     String?         @map("execution_id")
+  rollbackStatus  String?         @map("rollback_status")
+  rollbackResults Json?           @map("rollback_results")
+  createdAt       DateTime        @default(now()) @map("created_at")
+  rule            SelfHealingRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  externalChangeId String?        @map("external_change_id")
+  externalChange   ExternalChange? @relation(fields: [externalChangeId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([ruleId, service, status])
+  @@index([externalChangeId])
+  @@map("self_healing_approvals")
 }
 
 model SelfHealingExecution {
@@ -1256,6 +1316,66 @@ model AlertHandlingRule {
   @@index([alertLevel])
   @@index([selfHealingRuleId])
   @@map("alert_handling_rules")
+}
+
+model ExternalChange {
+  id             String              @id @default(cuid())
+  provider       String
+  externalId     String              @map("external_id")
+  externalKey    String              @map("external_key")
+  workspaceSlug  String              @map("workspace_slug")
+  projectId      String              @map("project_id")
+  title          String
+  url            String
+  stateId        String?             @map("state_id")
+  stateGroup     String?             @map("state_group")
+  priority       String?
+  approvalStatus String?             @map("approval_status")
+  plannedStart   DateTime?           @map("planned_start")
+  plannedEnd     DateTime?           @map("planned_end")
+  snapshot       Json                @default("{}")
+  lastSyncedAt   DateTime?           @map("last_synced_at")
+  associations   ChangeAssociation[]
+  batchJobs      BatchJob[]
+  maintenanceHosts Host[]             @relation("HostMaintenanceChange")
+  selfHealingApprovals SelfHealingApproval[]
+  createdAt      DateTime            @default(now()) @map("created_at")
+  updatedAt      DateTime            @updatedAt @map("updated_at")
+
+  @@unique([provider, externalId])
+  @@index([externalKey])
+  @@index([stateGroup])
+  @@map("external_changes")
+}
+
+model ChangeAssociation {
+  id         String         @id @default(cuid())
+  changeId   String         @map("change_id")
+  entityType String         @map("entity_type")
+  entityId   String         @map("entity_id")
+  relation   String         @default("affected")
+  metadata   Json           @default("{}")
+  change     ExternalChange @relation(fields: [changeId], references: [id], onDelete: Cascade)
+  createdAt  DateTime       @default(now()) @map("created_at")
+
+  @@unique([changeId, entityType, entityId, relation])
+  @@index([entityType, entityId])
+  @@map("change_associations")
+}
+
+model ExternalWebhookEvent {
+  id          String   @id @default(cuid())
+  provider    String
+  eventId     String   @map("event_id")
+  deliveryId  String?  @map("delivery_id")
+  eventType   String   @map("event_type")
+  payload     Json
+  processedAt DateTime @default(now()) @map("processed_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@unique([provider, eventId])
+  @@index([provider, deliveryId])
+  @@map("external_webhook_events")
 }
 
 model SlowQuery {

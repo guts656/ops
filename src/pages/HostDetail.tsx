@@ -9,6 +9,7 @@ import HostContainerPanel from '../components/hosts/HostContainerPanel'
 import HostMaintenanceModal from '../components/hosts/HostMaintenanceModal'
 import HostLogCollectionStatusPanel from '../components/hosts/HostLogCollectionStatusPanel'
 import HostResourceTrend from '../components/hosts/HostResourceTrend'
+import HostResourceMonitorPanel from '../components/log-monitoring/HostResourceMonitorPanel'
 import HostServiceEventPanel from '../components/hosts/HostServiceEventPanel'
 import HostServicePanel from '../components/hosts/HostServicePanel'
 import { getErrorMessage } from '../api/http'
@@ -45,7 +46,7 @@ function formatUptime(seconds?: number) {
 export default function HostDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
-  const { selectedHost, resourceTrend, auditLogs, agentJobs, hostServices, hostContainers, serviceEvents, hostLogs, hostLogCollectionStatus, detailLoading, loadHostDetail, refreshHostMetrics, deleteHost, setHostMaintenance, downloadWindowsOfflineAgentPackage, queueAgentUpdate, startService, stopService, restartService, ignoreServiceRecord } = useHostStore()
+  const { selectedHost, resourceTrend, resourcePagination, auditLogs, agentJobs, hostServices, hostContainers, serviceEvents, hostLogs, hostLogCollectionStatus, detailLoading, loadHostDetail, refreshHostMetrics, loadResourceTrend, deleteHost, setHostMaintenance, downloadWindowsOfflineAgentPackage, queueAgentUpdate, startService, stopService, restartService, ignoreServiceRecord } = useHostStore()
   const [offlinePackageLoading, setOfflinePackageLoading] = useState(false)
   const [agentUpdateLoading, setAgentUpdateLoading] = useState(false)
   const [maintenanceOpen, setMaintenanceOpen] = useState(false)
@@ -93,11 +94,8 @@ export default function HostDetail() {
     setAgentUpdateLoading(true)
     try {
       const result = await queueAgentUpdate(selectedHost.id)
-      if (result?.queued.length) {
-        message.success(`已下发 Agent 更新任务，目标版本 ${result.targetVersion}`)
-      } else {
-        message.info(result?.skipped[0]?.reason || '未下发 Agent 更新任务')
-      }
+      if (result?.queued.length) message.success(`已下发 Agent 更新任务，目标版本 ${result.targetVersion}`)
+      else message.info(result?.skipped[0]?.reason || '未下发 Agent 更新任务')
     } catch (error) {
       message.error(getErrorMessage(error, 'Agent 更新任务下发失败'))
     } finally {
@@ -143,21 +141,13 @@ export default function HostDetail() {
           </Space>
           <Space wrap>
             <PermissionGate permission={PERMISSIONS.HOSTS_AGENT}>
-              <Popconfirm
-                title="更新 Agent？"
-                description="通过当前在线 Agent 自更新，不需要主机密码；老版本 Windows Agent 可能需要先执行一次离线脚本。"
-                onConfirm={submitAgentUpdate}
-              >
+              <Popconfirm title="更新 Agent？" description="通过当前在线 Agent 自更新，不需要主机密码。离线主机需先恢复 Agent 回连。" onConfirm={submitAgentUpdate}>
                 <Button icon={<SyncOutlined />} loading={agentUpdateLoading}>更新 Agent</Button>
               </Popconfirm>
             </PermissionGate>
             {selectedHost.os === 'Windows' ? (
               <PermissionGate permission={PERMISSIONS.HOSTS_AGENT}>
-                <Popconfirm
-                  title="下载 Windows 离线安装脚本？"
-                  description="下载不会影响现有 Agent；在目标主机以管理员运行脚本时才会重新登记 Agent Token。"
-                  onConfirm={downloadOfflinePackage}
-                >
+                <Popconfirm title="下载 Windows 离线安装脚本？" description="在目标主机以管理员身份运行脚本后，Agent 才会重新登记。" onConfirm={downloadOfflinePackage}>
                   <Button icon={<DownloadOutlined />} loading={offlinePackageLoading}>离线安装脚本</Button>
                 </Popconfirm>
               </PermissionGate>
@@ -184,12 +174,7 @@ export default function HostDetail() {
       ) : null}
 
       {offlineInstallPending ? (
-        <Alert
-          showIcon
-          type="info"
-          message="Windows Agent 等待离线安装"
-          description="这台主机未保存 WinRM 密码，不会有平台后台安装任务；请下载离线安装脚本，并在目标 Windows 上以管理员身份运行。"
-        />
+        <Alert showIcon type="info" message="Windows Agent 等待离线安装" description="请下载离线安装脚本，并在目标 Windows 主机上以管理员身份运行。" />
       ) : null}
 
       <Row gutter={[16, 16]}>
@@ -223,6 +208,15 @@ export default function HostDetail() {
               <Descriptions.Item label="版本">{selectedHost.agentVersion}</Descriptions.Item>
               <Descriptions.Item label="安装时间">{formatTime(selectedHost.agentInstalledAt)}</Descriptions.Item>
               <Descriptions.Item label="最后心跳">{formatTime(selectedHost.lastHeartbeat)}</Descriptions.Item>
+              <Descriptions.Item label="自动 Pull"><Tag color={selectedHost.pullCredential?.enabled ? 'green' : 'default'}>{selectedHost.pullCredential?.enabled ? '已启用' : '未启用'}</Tag></Descriptions.Item>
+              {selectedHost.pullCredential ? (
+                <>
+                  <Descriptions.Item label={`${transport} 账号`}>{selectedHost.pullCredential.sshUsername}:{selectedHost.pullCredential.sshPort}</Descriptions.Item>
+                  <Descriptions.Item label="Pull 间隔">{selectedHost.pullCredential.intervalSeconds} 秒</Descriptions.Item>
+                  <Descriptions.Item label="上次 Pull">{formatTime(selectedHost.pullCredential.lastPulledAt)}</Descriptions.Item>
+                  <Descriptions.Item label="Pull 错误">{selectedHost.pullCredential.lastError || '-'}</Descriptions.Item>
+                </>
+              ) : null}
             </Descriptions>
           </Card>
         </Col>
@@ -234,7 +228,10 @@ export default function HostDetail() {
         <Col xs={24} md={8}><Card title="磁盘"><Progress percent={selectedHost.disk} strokeColor="#faad14" status={selectedHost.disk > 85 ? 'exception' : 'active'} /></Card></Col>
       </Row>
 
-      <HostResourceTrend data={resourceTrend} />
+      <HostResourceTrend data={resourceTrend} pagination={resourcePagination} onPageChange={(page, pageSize) => selectedHost && void loadResourceTrend(selectedHost.id, page, pageSize)} />
+      <PermissionGate permission={PERMISSIONS.LOGS_VIEW}>
+        <HostResourceMonitorPanel key={selectedHost.id} hosts={[selectedHost]} fixedHost={selectedHost} />
+      </PermissionGate>
       {showOrdinaryServices ? (
         <HostServicePanel
           services={hostServices}

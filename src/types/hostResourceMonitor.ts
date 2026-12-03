@@ -1,4 +1,4 @@
-import type { LogMonitorHostScope, LogMonitorTimeRange } from './log'
+import type { LogMonitorChannel, LogMonitorHostScope, LogMonitorTimeRange } from './log'
 
 export type { LogMonitorTimeRange }
 export type HostResourceMetric = 'cpu' | 'memory' | 'disk'
@@ -6,6 +6,8 @@ export type HostResourceAlertLevel = '紧急' | '严重' | '警告' | '提示'
 export type HostResourceHolidayMode = 'ignore' | 'include' | 'exclude'
 
 export interface HostResourceMonitorNotification {
+  channels: LogMonitorChannel[]
+  webhookUrl?: string
   receivers?: string
 }
 
@@ -20,7 +22,6 @@ export interface HostResourceMonitorRule {
   hostGroup?: string
   metrics: HostResourceMetric[]
   threshold: number
-  durationMinutes: number
   cooldownMinutes: number
   alertLevel: HostResourceAlertLevel
   daysOfWeek: number[]
@@ -45,7 +46,6 @@ export interface HostResourceMonitorRuleInput {
   hostGroup?: string
   metrics?: HostResourceMetric[]
   threshold?: number
-  durationMinutes?: number
   cooldownMinutes?: number
   alertLevel?: HostResourceAlertLevel
   daysOfWeek?: number[]
@@ -72,5 +72,6 @@ export interface HostResourceEvaluateResult {
   rule: HostResourceMonitorRule
   evaluated: number
   triggered: number
+  resolved?: number
   skippedReason?: string
 }

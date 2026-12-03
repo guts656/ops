@@ -1,5 +1,5 @@
 import type { HostContainerItem } from '../types/container'
-import type { AddHostFormValues, AgentBackendDiagnosisResult, AgentJob, AgentUpdateJobsResult, EditHostValues, Host, HostAuditLog, HostConnectionValues, HostFilters, HostLogCollectionStatus, HostMaintenanceValues, HostResourcePoint, LinuxSshKeyInfo } from '../types/host'
+import type { AddHostFormValues, AgentBackendDiagnosisResult, AgentJob, AgentUpdateJobsResult, EditHostValues, Host, HostAuditLog, HostConnectionValues, HostFilters, HostLogCollectionStatus, HostMaintenanceValues, HostResourceQueryResult, LinuxSshKeyInfo } from '../types/host'
 import type { HostServiceItem, ServiceEventItem } from '../types/service'
 import { http } from './http'
 
@@ -13,9 +13,9 @@ export async function getHostDetail(id: string): Promise<Host | undefined> {
   return response.data.data
 }
 
-export async function getHostResourceTrend(id: string): Promise<HostResourcePoint[]> {
-  const response = await http.get<{ data: HostResourcePoint[] }>(`/hosts/${id}/resource-trend`)
-  return response.data.data
+export async function getHostResourceTrend(id: string, page = 1, pageSize = 100): Promise<HostResourceQueryResult> {
+  const response = await http.get<HostResourceQueryResult>(`/hosts/${id}/resource-trend`, { params: { page, pageSize } })
+  return response.data
 }
 
 export async function getHostAuditLogs(): Promise<HostAuditLog[]> {
@@ -134,6 +134,11 @@ export async function reinstallAgent(host: Host, credentials: HostConnectionValu
 
 export async function restartAgent(host: Host, credentials: HostConnectionValues): Promise<Host> {
   const response = await http.post<{ data: Host }>(`/hosts/${host.id}/restart-agent`, credentials)
+  return response.data.data
+}
+
+export async function revokeHostAgentToken(host: Host): Promise<Host> {
+  const response = await http.post<{ data: Host }>(`/hosts/${host.id}/revoke-agent-token`, {})
   return response.data.data
 }
 

@@ -1,5 +1,7 @@
+import type { ExternalChangeReference } from './externalChange'
+
 export type BatchJobType = 'upload_file' | 'run_script' | 'compare_file' | 'download_file'
-export type BatchJobStatus = 'running' | 'success' | 'failed' | 'partial'
+export type BatchJobStatus = 'pending_approval' | 'rejected' | 'running' | 'success' | 'failed' | 'partial'
 export type BatchTargetMode = 'hosts' | 'group'
 
 export interface BatchJobArtifact {
@@ -22,6 +24,8 @@ export interface BatchJobTarget {
   hostIp: string
   hostname: string
   status: BatchJobStatus
+  rollbackStatus?: string
+  rollbackSummary?: string
   remotePath?: string
   exitCode?: number
   stdout: string
@@ -37,7 +41,12 @@ export interface BatchJob {
   name: string
   type: BatchJobType
   status: BatchJobStatus
+  approvedBy?: string
+  approvedAt?: string
+  rollbackStatus?: string
+  rollbackAt?: string
   operator: string
+  requestedById?: string
   targetMode?: BatchTargetMode
   hostGroup?: string
   targetDirectory?: string
@@ -45,8 +54,10 @@ export interface BatchJob {
   fileSize?: number
   fileMd5?: string
   baselineMd5?: string
+  retryOfJobId?: string
   maxFileSize?: number
   script?: string
+  rollbackScript?: string
   startedAt: string
   completedAt?: string
   summary: string
@@ -55,6 +66,7 @@ export interface BatchJob {
   failedTargets: number
   targets: BatchJobTarget[]
   artifacts?: BatchJobArtifact[]
+  externalChange?: ExternalChangeReference
 }
 
 export interface CreateBatchJobValues {
@@ -70,4 +82,6 @@ export interface CreateBatchJobValues {
   fileMd5?: string
   maxFileSize?: number
   script?: string
+  rollbackScript?: string
+  externalChangeKey?: string
 }

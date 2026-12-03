@@ -68,6 +68,13 @@ export const legacyAgentTokenPeppers = readLegacySecrets('LEGACY_AGENT_TOKEN_PEP
 export const legacyCredentialEncryptionKeys = readLegacySecrets('LEGACY_CREDENTIAL_ENCRYPTION_KEYS')
 export const jwtExpiresIn = compact(process.env.JWT_EXPIRES_IN) || '2h'
 export const corsOrigins = parseOrigins(process.env.CORS_ORIGINS)
+export const planeBaseUrl = compact(process.env.PLANE_BASE_URL) || 'https://api.plane.so'
+export const planeAppBaseUrl = compact(process.env.PLANE_APP_BASE_URL) || (planeBaseUrl.includes('api.plane.so') ? 'https://app.plane.so' : planeBaseUrl)
+export const planeWorkspaceSlug = compact(process.env.PLANE_WORKSPACE_SLUG)
+export const planeProjectId = compact(process.env.PLANE_PROJECT_ID)
+export const planeApiKey = compact(process.env.PLANE_API_KEY)
+export const planeWebhookSecret = compact(process.env.PLANE_WEBHOOK_SECRET)
+export const planeEnabled = Boolean(planeWorkspaceSlug && planeApiKey)
 
 if (isProduction && corsOrigins.length === 0) {
   throw new Error('CORS_ORIGINS is required in production')

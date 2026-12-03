@@ -15,6 +15,7 @@ function toSelfHealingRule(rule: any): SelfHealingRule {
     enabled: rule.enabled,
     autoExecute: Boolean(rule.autoExecute),
     executionMode: rule.executionMode || 'safe',
+    scope: rule.scope ?? { hostIds: [], environmentTags: [] },
     triggerCount: rule.triggerCount,
     successRate: rule.successRate,
     lastExecutedAt: rule.lastExecutedAt,

@@ -1,0 +1,9 @@
+ALTER TABLE "batch_jobs" ADD COLUMN IF NOT EXISTS "requested_by_id" TEXT;
+ALTER TABLE "batch_jobs" ADD COLUMN IF NOT EXISTS "approved_by" TEXT;
+ALTER TABLE "batch_jobs" ADD COLUMN IF NOT EXISTS "approved_at" TIMESTAMP(3);
+ALTER TABLE "batch_jobs" ADD COLUMN IF NOT EXISTS "rollback_script" TEXT;
+ALTER TABLE "batch_jobs" ADD COLUMN IF NOT EXISTS "rollback_status" TEXT;
+ALTER TABLE "batch_jobs" ADD COLUMN IF NOT EXISTS "rollback_at" TIMESTAMP(3);
+ALTER TABLE "batch_job_targets" ADD COLUMN IF NOT EXISTS "backup_path" TEXT;
+ALTER TABLE "batch_job_targets" ADD COLUMN IF NOT EXISTS "rollback_status" TEXT;
+ALTER TABLE "batch_job_targets" ADD COLUMN IF NOT EXISTS "rollback_summary" TEXT;

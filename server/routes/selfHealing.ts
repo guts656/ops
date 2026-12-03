@@ -2,10 +2,11 @@ import { Router, type NextFunction, type Response } from 'express'
 import { z } from 'zod'
 import { PERMISSIONS } from '../config/permissions'
 import { copySelfHealingRule, createSelfHealingRule, deleteSelfHealingRule, querySelfHealingHistory, querySelfHealingRules, setSelfHealingRuleEnabled, updateSelfHealingRule } from '../data/selfHealing'
-import { runSelfHealingEvaluatorForRule } from '../services/selfHealingEvaluator'
+import { approveSelfHealing, listSelfHealingApprovals, rejectSelfHealing, rollbackSelfHealing, runSelfHealingEvaluatorForRule } from '../services/selfHealingEvaluator'
 import { authenticate } from '../middleware/authenticate'
 import { requirePermission } from '../middleware/requirePermission'
 import type { AuthRequest } from '../types/auth'
+import { associateExternalChange, assertPlaneChangeExecutable, resolvePlaneChange } from '../data/externalChanges'
 
 function paramId(value: string | string[]) {
   return Array.isArray(value) ? value[0] : value
@@ -26,9 +27,18 @@ const conditionSchema = z.object({
 const actionSchema = z.object({
   type: z.enum(['启动服务', '重启服务', '扩缩容', '执行脚本', '发通知']),
   target: z.string().min(1),
+  targetHostId: z.string().trim().optional().or(z.literal('')),
+  targetServiceId: z.string().trim().optional().or(z.literal('')),
+  targetServiceName: z.string().trim().optional().or(z.literal('')),
   retries: z.coerce.number().min(0).optional(),
   cooldown: z.coerce.number().min(0).optional(),
 })
+
+const scopeSchema = z.object({
+  hostIds: z.array(z.string().min(1)).default([]),
+  hostGroup: z.string().trim().optional().or(z.literal('')),
+  environmentTags: z.array(z.string().min(1)).default([]),
+}).default({ hostIds: [], environmentTags: [] })
 
 const notificationSchema = z.object({
   receivers: z.string().default(''),
@@ -42,6 +52,7 @@ const ruleSchema = z.object({
   enabled: z.boolean().default(true),
   autoExecute: z.boolean().default(false),
   executionMode: z.enum(['safe', 'controlled']).default('safe'),
+  scope: scopeSchema,
   logic: z.enum(['AND', 'OR']),
   conditions: z.array(conditionSchema).min(1),
   actions: z.array(actionSchema).min(1),
@@ -53,6 +64,7 @@ const historyFiltersSchema = z.object({
 })
 
 const enabledSchema = z.object({ enabled: z.boolean() })
+const evaluateSchema = z.object({ externalChangeKey: z.string().trim().max(80).optional() })
 const router = Router()
 
 router.use(authenticate)
@@ -72,6 +84,34 @@ router.get('/history', requirePermission(PERMISSIONS.SELF_HEALING_VIEW), async (
   } catch (error) {
     next(error)
   }
+})
+
+router.get('/approvals', requirePermission(PERMISSIONS.SELF_HEALING_VIEW), async (_req, res, next) => {
+  try { res.json({ data: await listSelfHealingApprovals() }) } catch (error) { next(error) }
+})
+
+router.post('/approvals/:id/approve', requirePermission(PERMISSIONS.SELF_HEALING_MANAGE), async (req: AuthRequest, res, next) => {
+  try {
+    const result = await approveSelfHealing(paramId(req.params.id), req.user!.displayName)
+    if (!result) return res.status(409).json({ message: '审批请求当前不可批准' })
+    res.json({ data: result })
+  } catch (error) { next(error) }
+})
+
+router.post('/approvals/:id/reject', requirePermission(PERMISSIONS.SELF_HEALING_MANAGE), async (req: AuthRequest, res, next) => {
+  try {
+    const result = await rejectSelfHealing(paramId(req.params.id), req.user!.displayName)
+    if (!result) return res.status(409).json({ message: '审批请求当前不可拒绝' })
+    res.json({ data: result })
+  } catch (error) { next(error) }
+})
+
+router.post('/approvals/:id/rollback', requirePermission(PERMISSIONS.SELF_HEALING_MANAGE), async (req: AuthRequest, res, next) => {
+  try {
+    const result = await rollbackSelfHealing(paramId(req.params.id), req.user!.displayName)
+    if (!result) return res.status(409).json({ message: '该执行不可回滚' })
+    res.json({ data: result })
+  } catch (error) { next(error) }
 })
 
 router.post('/rules', requirePermission(PERMISSIONS.SELF_HEALING_MANAGE), async (req: AuthRequest, res, next) => {
@@ -120,7 +160,17 @@ router.post('/rules/:id/copy', requirePermission(PERMISSIONS.SELF_HEALING_MANAGE
 
 router.post('/rules/:id/evaluate', requirePermission(PERMISSIONS.SELF_HEALING_MANAGE), async (req: AuthRequest, res, next) => {
   try {
-    const execution = await runSelfHealingEvaluatorForRule(paramId(req.params.id))
+    const values = evaluateSchema.parse(req.body || {})
+    const externalChange = values.externalChangeKey ? await resolvePlaneChange(values.externalChangeKey) : undefined
+    if (externalChange) assertPlaneChangeExecutable(externalChange)
+    const execution = await runSelfHealingEvaluatorForRule(paramId(req.params.id), externalChange?.id)
+    if (externalChange && execution) {
+      try {
+        await associateExternalChange(externalChange.id, 'selfHealingExecution', execution.id, 'executed-by', { operator: req.user!.displayName })
+      } catch (error) {
+        console.error('自愈执行关联外部变更单失败:', error)
+      }
+    }
     res.json({ success: true, data: execution })
   } catch (error) {
     next(error)

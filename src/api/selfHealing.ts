@@ -1,4 +1,4 @@
-import type { SelfHealingExecution, SelfHealingRule, SelfHealingRuleValues } from '../types/selfHealing'
+import type { SelfHealingApproval, SelfHealingExecution, SelfHealingRule, SelfHealingRuleValues } from '../types/selfHealing'
 import { http } from './http'
 
 export async function getSelfHealingRules(): Promise<SelfHealingRule[]> {
@@ -8,6 +8,26 @@ export async function getSelfHealingRules(): Promise<SelfHealingRule[]> {
 
 export async function getSelfHealingHistory(filters: { ruleId?: string } = {}): Promise<SelfHealingExecution[]> {
   const response = await http.get<{ data: SelfHealingExecution[] }>('/self-healing/history', { params: filters })
+  return response.data.data
+}
+
+export async function getSelfHealingApprovals(): Promise<SelfHealingApproval[]> {
+  const response = await http.get<{ data: SelfHealingApproval[] }>('/self-healing/approvals')
+  return response.data.data
+}
+
+export async function approveSelfHealing(id: string): Promise<SelfHealingApproval> {
+  const response = await http.post<{ data: SelfHealingApproval }>(`/self-healing/approvals/${id}/approve`)
+  return response.data.data
+}
+
+export async function rejectSelfHealing(id: string): Promise<SelfHealingApproval> {
+  const response = await http.post<{ data: SelfHealingApproval }>(`/self-healing/approvals/${id}/reject`)
+  return response.data.data
+}
+
+export async function rollbackSelfHealing(id: string): Promise<SelfHealingApproval> {
+  const response = await http.post<{ data: SelfHealingApproval }>(`/self-healing/approvals/${id}/rollback`)
   return response.data.data
 }
 
@@ -36,8 +56,8 @@ export async function deleteSelfHealingRule(id: string): Promise<{ success: bool
   return response.data
 }
 
-export async function evaluateSelfHealingRule(id: string): Promise<SelfHealingExecution | undefined> {
-  const response = await http.post<{ success: boolean; data?: SelfHealingExecution }>(`/self-healing/rules/${id}/evaluate`)
+export async function evaluateSelfHealingRule(id: string, values: { externalChangeKey?: string } = {}): Promise<SelfHealingExecution | undefined> {
+  const response = await http.post<{ success: boolean; data?: SelfHealingExecution }>(`/self-healing/rules/${id}/evaluate`, values)
   return response.data.data
 }
 

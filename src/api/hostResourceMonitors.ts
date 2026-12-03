@@ -25,7 +25,7 @@ export async function evaluateHostResourceMonitorRule(id: string): Promise<HostR
   return response.data.data
 }
 
-export async function listHostResourceMonitorAlerts(ruleId?: string): Promise<HostResourceMonitorAlertRecord[]> {
-  const response = await http.get<{ data: HostResourceMonitorAlertRecord[] }>('/host-resource-monitors/alerts', { params: { ruleId } })
+export async function listHostResourceMonitorAlerts(ruleId?: string, hostId?: string): Promise<HostResourceMonitorAlertRecord[]> {
+  const response = await http.get<{ data: HostResourceMonitorAlertRecord[] }>('/host-resource-monitors/alerts', { params: { ruleId, hostId } })
   return response.data.data
 }

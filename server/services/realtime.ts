@@ -40,6 +40,10 @@ export function emitNotificationEvent(data: unknown) {
   io?.to('notifications').emit('notification:new', data)
 }
 
+export function emitNotificationRefresh() {
+  io?.to('notifications').emit('notification:refresh')
+}
+
 export function emitSelfHealingEvent(data: unknown) {
   io?.to('self-healing').emit('self-healing:triggered', data)
 }

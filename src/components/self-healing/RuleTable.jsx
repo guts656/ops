@@ -7,7 +7,17 @@ const priorityColor = { P0: 'red', P1: 'orange', P2: 'blue', P3: 'default' }
 
 function executionTag(rule) {
   if (rule.autoExecute && rule.executionMode === 'controlled') return <Tag color="orange">受控执行</Tag>
+  if (rule.executionMode === 'controlled') return <Tag color="gold">待审批</Tag>
   return <Tag color="blue">安全模式</Tag>
+}
+
+function scopeTag(rule) {
+  const scope = rule.scope ?? {}
+  const parts = []
+  if (scope.hostIds?.length) parts.push(`${scope.hostIds.length} 台主机`)
+  if (scope.hostGroup) parts.push(`主机组 ${scope.hostGroup}`)
+  if (scope.environmentTags?.length) parts.push(`标签 ${scope.environmentTags.join('、')}`)
+  return <Tag color={parts.length ? 'purple' : 'default'}>{parts.length ? parts.join('；') : '全部主机'}</Tag>
 }
 
 export default function RuleTable({ rules, loading, onCreate, onEdit, onDelete, onCopy, onToggle, onEvaluate }) {
@@ -38,6 +48,7 @@ export default function RuleTable({ rules, loading, onCreate, onEdit, onDelete, 
                   <Typography.Text strong>{rule.name}</Typography.Text>
                   <Tag color={priorityColor[rule.priority]}>{rule.priority}</Tag>
                   {executionTag(rule)}
+                  {scopeTag(rule)}
                 </Space>
                 <Typography.Text type="secondary">{rule.description}</Typography.Text>
               </Space>

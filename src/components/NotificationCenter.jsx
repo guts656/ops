@@ -6,7 +6,7 @@ import { useNotificationStore } from '../stores/notificationStore'
 import { getRealtimeSocket } from '../utils/realtime'
 
 const levelColor = { info: 'blue', success: 'green', warning: 'gold', error: 'red' }
-const typeLabel = { alert: '告警', self_healing: '自愈', webhook: 'Webhook', system: '系统' }
+const typeLabel = { alert: '告警', self_healing: '自愈', webhook: 'Webhook', system: '系统', plane_purple_card: '紫卡' }
 
 export default function NotificationCenter() {
   const navigate = useNavigate()
@@ -18,7 +18,12 @@ export default function NotificationCenter() {
     const socket = getRealtimeSocket()
     socket?.emit('notification:subscribe')
     socket?.on('notification:new', prepend)
-    return () => socket?.off('notification:new', prepend)
+    const refresh = () => void load()
+    socket?.on('notification:refresh', refresh)
+    return () => {
+      socket?.off('notification:new', prepend)
+      socket?.off('notification:refresh', refresh)
+    }
   }, [load, prepend])
 
   const handleClick = async (item) => {
@@ -26,6 +31,7 @@ export default function NotificationCenter() {
     if (item.entityType === 'alert' && item.entityId) navigate('/alerts')
     if (item.entityType === 'selfHealingExecution') navigate('/self-healing')
     if (item.entityType === 'healthReport' && item.entityId) navigate(`/ai?reportId=${item.entityId}`)
+    if (item.entityType === 'planePurpleCard' && item.entityId) navigate(`/external-changes?view=purple&item=${encodeURIComponent(item.entityId)}`)
     setOpen(false)
   }
 

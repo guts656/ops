@@ -649,10 +649,20 @@ export async function evaluateLogMonitorRule(rule: LogMonitorRule, date = new Da
   if (rule.service) where.service = { equals: rule.service, mode: 'insensitive' }
   if (rule.level) where.level = rule.level
   if (rule.source) where.source = sourceWhere(rule.source, date)
-  const [matchedCount, sampleLogs] = await prisma.$transaction([
-    prisma.appLog.count({ where }),
-    prisma.appLog.findMany({ where, orderBy: { timestamp: 'desc' }, take: 5, select: { id: true, message: true, timestamp: true, hostId: true } }),
-  ])
+  // This is a read-only pair of queries. Keeping it in a Prisma transaction
+  // gives it the default 5s interactive timeout while large log windows are
+  // being scanned. Fetch enough rows to decide the threshold and cap the
+  // reported count at that sample limit; exact counts are not needed to
+  // trigger an alert and would force a full-table count on every rule.
+  const matchLimit = Math.max(5, Math.min(100_000, rule.threshold))
+  const matchedRows = await prisma.appLog.findMany({
+    where,
+    orderBy: { timestamp: 'desc' },
+    take: matchLimit,
+    select: { id: true, message: true, timestamp: true, hostId: true },
+  })
+  const matchedCount = matchedRows.length
+  const sampleLogs = matchedRows.slice(0, 5)
   const matchedKeywords = rule.keywords.filter((keyword) => sampleLogs.some((log) => log.message.toLowerCase().includes(keyword.toLowerCase())))
   await prisma.logMonitorRule.update({ where: { id: rule.id }, data: { lastEvaluatedAt: date } })
 

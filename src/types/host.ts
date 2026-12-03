@@ -16,12 +16,18 @@ export interface HostMaintenance {
   until?: string
   startedAt?: string
   operator?: string
+  externalChange?: {
+    externalKey: string
+    title: string
+    url: string
+  }
 }
 
 export interface HostMaintenanceValues {
   enabled: boolean
   reason?: string
   until?: string
+  externalChangeKey?: string
 }
 
 export interface HostPullCredentialStatus {
@@ -77,6 +83,8 @@ export interface Host {
   agentVersion: string
   agentStatus: '正常' | '异常' | '未安装' | '安装中'
   agentInstalledAt: string
+  agentTokenRegistered?: boolean
+  agentTokenVersion?: number
   lastHeartbeat: string
   sshPort: number
   owner: string
@@ -91,6 +99,13 @@ export interface HostResourcePoint {
   cpu: number
   memory: number
   disk: number
+}
+
+export interface HostResourceQueryResult {
+  data: HostResourcePoint[]
+  total: number
+  page: number
+  pageSize: number
 }
 
 export interface HostAuditLog {

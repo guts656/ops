@@ -125,6 +125,7 @@ function generatedSelfHealingData(input: SyncMonitorSelfHealingBindingInput, bin
     enabled: generatedEnabled(input, binding),
     autoExecute: Boolean(binding.autoExecute),
     executionMode: binding.autoExecute && binding.executionMode === 'controlled' ? 'controlled' : 'safe',
+    scope: { hostIds: binding.targetHostId ? [binding.targetHostId] : [], environmentTags: [] },
     logic: 'OR',
     conditions: [{
       dataSource: input.monitorType === 'log' ? '日志' : '事件',

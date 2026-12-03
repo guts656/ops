@@ -153,8 +153,8 @@ export default function Accounts() {
               <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }, { min: 2, message: '用户名至少 2 位' }]}>
                 <Input placeholder="例如 ops.viewer" />
               </Form.Item>
-              <Form.Item name="password" label="初始密码" rules={[{ required: true, message: '请输入初始密码' }, { min: 8, message: '密码至少 8 位' }]}>
-                <Input.Password placeholder="至少 8 位" />
+              <Form.Item name="password" label="初始密码" rules={[{ required: true, message: '请输入初始密码' }, { min: 12, message: '密码至少 12 位' }]}>
+                <Input.Password placeholder="至少 12 位" />
               </Form.Item>
             </>
           )}
@@ -196,7 +196,7 @@ export default function Accounts() {
         destroyOnHidden
       >
         <Form form={passwordForm} layout="vertical" requiredMark={false}>
-          <Form.Item name="password" label="新密码" rules={[{ required: true, message: '请输入新密码' }, { min: 8, message: '密码至少 8 位' }]}>
+          <Form.Item name="password" label="新密码" rules={[{ required: true, message: '请输入新密码' }, { min: 12, message: '密码至少 12 位' }]}>
             <Input.Password />
           </Form.Item>
           <Form.Item

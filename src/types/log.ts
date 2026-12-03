@@ -1,4 +1,5 @@
 export type LogLevel = 'ERROR' | 'WARN' | 'INFO' | 'DEBUG'
+export type LogMonitorChannel = '站内告警' | '企业微信' | '钉钉'
 
 export interface AppLog {
   id: string

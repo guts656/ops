@@ -5,6 +5,7 @@ import { prisma } from '../db/prisma'
 import { resolveAlert } from '../data/alerts'
 import { ingestAlert } from '../services/alertIngestionService'
 import { adaptWebhook } from '../services/alertSourceAdapters'
+import { verifyManagedWebhookToken } from '../data/webhookCredentials'
 
 const router = Router()
 const allowedSources = new Set(['prometheus', 'zabbix', 'grafana', 'auto', 'generic'])
@@ -20,12 +21,13 @@ function safeEqual(provided: string, expected: string) {
   return timingSafeEqual(providedDigest, expectedDigest)
 }
 
-function verifyToken(source: string, req: { headers: Record<string, unknown> }) {
+async function verifyToken(source: string, req: { headers: Record<string, unknown> }) {
   const expected = tokenFor(source)
-  if (!expected) return false
   const provided = req.headers['x-webhook-token']
   const token = Array.isArray(provided) ? provided[0] : provided?.toString()
-  return token ? safeEqual(token, expected) : false
+  if (!token) return false
+  if (expected && safeEqual(token, expected)) return true
+  return verifyManagedWebhookToken(source, token)
 }
 
 function redactSensitive(value: unknown): unknown {
@@ -89,7 +91,7 @@ router.post('/:source', async (req, res, next) => {
   const source = String(req.params.source || '').toLowerCase()
   if (!allowedSources.has(source)) return res.status(404).json({ message: '不支持的 webhook 来源' })
 
-  if (!verifyToken(source, req)) {
+  if (!await verifyToken(source, req)) {
     await writeWebhookLog({ source, status: 'unauthorized', errorMessage: 'invalid webhook token', ipAddress: clientIp(req), userAgent: req.headers['user-agent'], processingTimeMs: Date.now() - startedAt })
     return res.status(401).json({ message: 'Webhook token 无效' })
   }

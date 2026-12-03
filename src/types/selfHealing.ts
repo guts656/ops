@@ -8,6 +8,12 @@ export type SelfHealingChannel = '钉钉' | '企业微信' | '邮件'
 export type SelfHealingStatus = '成功' | '失败' | '执行中'
 export type SelfHealingExecutionMode = 'safe' | 'controlled'
 
+export interface SelfHealingScope {
+  hostIds: string[]
+  hostGroup?: string
+  environmentTags: string[]
+}
+
 export interface SelfHealingCondition {
   dataSource: SelfHealingDataSource
   metric: string
@@ -45,6 +51,7 @@ export interface SelfHealingActionResult {
   serviceId?: string
   serviceName?: string
   agentJobId?: string
+  previousStatus?: string
   attempts?: number
 }
 
@@ -56,6 +63,7 @@ export interface SelfHealingRule {
   enabled: boolean
   autoExecute: boolean
   executionMode: SelfHealingExecutionMode
+  scope: SelfHealingScope
   triggerCount: number
   successRate: number
   lastExecutedAt: string
@@ -82,4 +90,19 @@ export interface SelfHealingExecution {
   actionResults: SelfHealingActionResult[]
   agentJobIds: string[]
   alertId?: string
+}
+
+export interface SelfHealingApproval {
+  id: string
+  ruleId: string
+  ruleName: string
+  service: string
+  status: string
+  approvedBy?: string
+  approvedAt?: string
+  executionId?: string
+  rollbackStatus?: string
+  rollbackResults?: Array<{ action: string; status: string; summary: string }>
+  externalChange?: { externalKey: string; title: string; url: string }
+  createdAt: string
 }

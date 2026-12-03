@@ -1,4 +1,5 @@
 export type PlatformTaskCategory = 'monitor' | 'maintenance' | 'report' | 'collection'
+import { runDistributedJob } from './schedulerRuntime'
 export type PlatformTaskHealth = 'healthy' | 'running' | 'failed' | 'stale' | 'starting' | 'disabled'
 
 interface PlatformTaskRegistration {
@@ -49,6 +50,7 @@ export function registerPlatformTask(input: PlatformTaskRegistration) {
 export async function trackPlatformTaskRun<T>(key: string, operation: () => Promise<T>) {
   const task = tasks.get(key)
   if (!task) throw new Error(`Platform task is not registered: ${key}`)
+  return runDistributedJob(key, async () => {
   const startedAt = new Date()
   task.running = true
   task.lastStartedAt = startedAt
@@ -68,6 +70,7 @@ export async function trackPlatformTaskRun<T>(key: string, operation: () => Prom
     task.lastFinishedAt = new Date()
     task.lastDurationMs = task.lastFinishedAt.getTime() - startedAt.getTime()
   }
+  })
 }
 
 function taskHealth(task: PlatformTaskState, now: Date): PlatformTaskHealth {

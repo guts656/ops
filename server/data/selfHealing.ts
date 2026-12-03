@@ -1,7 +1,16 @@
 import type { Prisma } from '../../src/generated/prisma/client'
 import { prisma } from '../db/prisma'
-import type { SelfHealingExecution, SelfHealingRule, SelfHealingRuleValues } from '../../src/types/selfHealing'
+import type { SelfHealingExecution, SelfHealingRule, SelfHealingRuleValues, SelfHealingScope } from '../../src/types/selfHealing'
 import { shanghaiTime } from '../utils/time'
+
+function normalizeScope(value: unknown): SelfHealingScope {
+  const scope = value && typeof value === 'object' ? value as Partial<SelfHealingScope> : {}
+  return {
+    hostIds: Array.isArray(scope.hostIds) ? scope.hostIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim())) : [],
+    hostGroup: typeof scope.hostGroup === 'string' && scope.hostGroup.trim() ? scope.hostGroup.trim() : undefined,
+    environmentTags: Array.isArray(scope.environmentTags) ? scope.environmentTags.filter((tag): tag is string => typeof tag === 'string' && Boolean(tag.trim())) : [],
+  }
+}
 
 function buildRuleConditionText(rule: Pick<SelfHealingRule, 'conditions' | 'logic'>) {
   return rule.conditions
@@ -29,6 +38,7 @@ function toRule(rule: RuleRow): SelfHealingRule {
     enabled: rule.enabled,
     autoExecute: Boolean(rule.autoExecute),
     executionMode: (rule.executionMode || 'safe') as SelfHealingRule['executionMode'],
+    scope: normalizeScope(rule.scope),
     triggerCount: rule.triggerCount,
     successRate: rule.successRate,
     lastExecutedAt: rule.lastExecutedAt,
@@ -65,7 +75,12 @@ function ruleData(values: SelfHealingRuleValues) {
     priority: values.priority,
     enabled: values.enabled ?? true,
     autoExecute: values.autoExecute ?? false,
-    executionMode: values.autoExecute && values.executionMode === 'controlled' ? 'controlled' : 'safe',
+    executionMode: values.executionMode === 'controlled' ? 'controlled' : 'safe',
+    scope: {
+      hostIds: values.scope?.hostIds ?? [],
+      ...(values.scope?.hostGroup ? { hostGroup: values.scope.hostGroup } : {}),
+      environmentTags: values.scope?.environmentTags ?? [],
+    } as Prisma.InputJsonValue,
     logic: values.logic,
     conditions: values.conditions as unknown as Prisma.InputJsonValue,
     actions: values.actions as unknown as Prisma.InputJsonValue,
@@ -129,6 +144,7 @@ export async function copySelfHealingRule(id: string, operator: string) {
       enabled: false,
       autoExecute: false,
       executionMode: 'safe',
+      scope: current.scope as Prisma.InputJsonValue,
       triggerCount: 0,
       successRate: 100,
       lastExecutedAt: '尚未执行',
