@@ -1,3 +1,4 @@
+import { batchTimeoutSchema } from '../utils/batchTimeouts'
 import { Router } from 'express'
 import { z } from 'zod'
 import { PERMISSIONS } from '../config/permissions'
@@ -13,6 +14,7 @@ function paramId(value: string | string[]) {
 const fileJobTypes = new Set(['upload_file', 'compare_file', 'download_file'])
 
 const batchJobSchema = z.object({
+  ...batchTimeoutSchema.shape,
   name: z.string().min(1).max(80),
   type: z.enum(['upload_file', 'run_script', 'compare_file', 'download_file']),
   targetMode: z.enum(['hosts', 'group']).optional(),
@@ -28,6 +30,9 @@ const batchJobSchema = z.object({
   rollbackScript: z.string().optional(),
   externalChangeKey: z.string().trim().max(80).optional(),
 }).superRefine((value, ctx) => {
+  if (value.type === 'run_script' && value.targetOs === 'Windows' && value.executionTimeoutSeconds > 120) {
+    ctx.addIssue({ code: 'custom', path: ['executionTimeoutSeconds'], message: '当前 Windows Agent 的脚本执行时限最多为 120 秒' })
+  }
   const targetMode = value.targetMode || 'hosts'
   if (targetMode === 'hosts' && !value.hostIds?.length) ctx.addIssue({ code: 'custom', path: ['hostIds'], message: '请选择目标主机' })
   if (targetMode === 'group' && !value.hostGroup?.trim()) ctx.addIssue({ code: 'custom', path: ['hostGroup'], message: '请选择主机组' })

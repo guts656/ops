@@ -28,6 +28,8 @@ export interface BatchJobTarget {
   rollbackSummary?: string
   remotePath?: string
   exitCode?: number
+  failureKind?: string
+  outcomeUnknown?: boolean
   stdout: string
   stderr: string
   summary: string
@@ -56,6 +58,9 @@ export interface BatchJob {
   baselineMd5?: string
   retryOfJobId?: string
   maxFileSize?: number
+  connectTimeoutSeconds?: number
+  executionTimeoutSeconds?: number
+  fileTimeoutSeconds?: number
   script?: string
   rollbackScript?: string
   startedAt: string
@@ -81,6 +86,9 @@ export interface CreateBatchJobValues {
   fileContentBase64?: string
   fileMd5?: string
   maxFileSize?: number
+  connectTimeoutSeconds?: number
+  executionTimeoutSeconds?: number
+  fileTimeoutSeconds?: number
   script?: string
   rollbackScript?: string
   externalChangeKey?: string

@@ -1162,6 +1162,8 @@ model BatchJobTarget {
   status      String
   remotePath  String?   @map("remote_path")
   exitCode    Int?      @map("exit_code")
+  failureKind String?   @map("failure_kind")
+  outcomeUnknown Boolean @default(false) @map("outcome_unknown")
   stdout      String    @default("")
   stderr      String    @default("")
   summary     String
