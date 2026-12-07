@@ -689,6 +689,11 @@ model InspectionTemplate {
   builtin     Boolean         @default(false)
   checks      Json            @default("[]")
   createdBy   String          @default("system") @map("created_by")
+  scheduleEnabled Boolean     @default(false) @map("schedule_enabled")
+  dailyTime   String          @default("08:30") @map("daily_time")
+  notifyOnAbnormal Boolean    @default(true) @map("notify_on_abnormal")
+  nextRunAt   DateTime?       @map("next_run_at")
+  lastScheduledAt DateTime?   @map("last_scheduled_at")
   runs        InspectionRun[]
   createdAt   DateTime        @default(now()) @map("created_at")
   updatedAt   DateTime        @updatedAt @map("updated_at")
@@ -705,6 +710,8 @@ model InspectionRun {
   status       String
   summary      String
   operator     String
+  trigger      String               @default("manual")
+  notificationResults String[]      @default([]) @map("notification_results")
   startedAt    DateTime             @default(now()) @map("started_at")
   completedAt  DateTime?            @map("completed_at")
   template     InspectionTemplate?  @relation(fields: [templateId], references: [id], onDelete: SetNull)

@@ -1,7 +1,12 @@
+import { aggregateStatus, evaluateLogs, evaluateResources, isActive, isFresh, METRIC_MAX_AGE_MS, type CheckStatus } from './inspectionQuality'
 import type { Prisma } from '../../src/generated/prisma/client'
 import { prisma } from '../db/prisma'
 import { getPlatformTaskSnapshots } from '../services/platformRuntime'
 import { shanghaiTime } from '../utils/time'
+import { inspectionScheduleSchema, nextInspectionTime, shouldNotifyInspection } from '../utils/inspectionSchedule'
+import { runDistributedJob } from '../services/schedulerRuntime'
+import { notifyInspection } from '../services/inspectionNotification'
+import { HttpError } from '../utils/httpError'
 
 export type InspectionCheckKey = 'database' | 'platform_tasks' | 'hosts_agents' | 'resources' | 'alerts' | 'services_containers' | 'log_chain'
 
@@ -9,7 +14,7 @@ interface InspectionCheckResult {
   checkKey: InspectionCheckKey
   name: string
   category: string
-  status: 'passed' | 'warning' | 'failed'
+  status: CheckStatus
   detail: string
   evidence: Record<string, unknown>
 }
@@ -54,7 +59,21 @@ export async function ensureBuiltinInspectionTemplates() {
 export async function listInspectionTemplates() {
   await ensureBuiltinInspectionTemplates()
   const templates = await prisma.inspectionTemplate.findMany({ where: { enabled: true }, orderBy: [{ builtin: 'desc' }, { createdAt: 'asc' }] })
-  return templates.map((item) => ({ ...item, checks: jsonChecks(item.checks), createdAt: item.createdAt.toISOString(), updatedAt: item.updatedAt.toISOString() }))
+  return templates.map((item) => ({ ...item, checks: jsonChecks(item.checks), nextRunAt: item.nextRunAt ? shanghaiTime(item.nextRunAt) : null, lastScheduledAt: item.lastScheduledAt ? shanghaiTime(item.lastScheduledAt) : null, createdAt: item.createdAt.toISOString(), updatedAt: item.updatedAt.toISOString() }))
+}
+
+export async function updateInspectionSchedule(templateId: string, input: unknown) {
+  const settings = inspectionScheduleSchema.parse(input)
+  const result = await runDistributedJob(`inspection:${templateId}`, async () => {
+    const template = await prisma.inspectionTemplate.findFirst({ where: { id: templateId, enabled: true } })
+    if (!template) throw new HttpError(404, '巡检模板不存在或已停用')
+    // Changing only notifications must not postpone a due execution.
+    const nextRunAt = !settings.scheduleEnabled ? null : template.scheduleEnabled && template.dailyTime === settings.dailyTime && template.nextRunAt
+      ? template.nextRunAt : nextInspectionTime(settings.dailyTime)
+    await prisma.inspectionTemplate.update({ where: { id: templateId }, data: { ...settings, nextRunAt } })
+    return true
+  })
+  if (!result) throw new HttpError(409, '该模板正在巡检或保存设置，请稍后重试')
 }
 
 export async function listInspectionRuns(limit = 30) {
@@ -78,10 +97,10 @@ async function checkPlatformTasks(): Promise<InspectionCheckResult> {
   const tasks = getPlatformTaskSnapshots()
   const abnormal = tasks.filter((item) => ['failed', 'stale'].includes(item.health))
   const starting = tasks.filter((item) => item.health === 'starting')
-  const status = abnormal.length ? 'failed' : starting.length ? 'warning' : 'passed'
+  const status = !tasks.length ? 'no_data' : abnormal.length ? 'failed' : starting.length ? 'warning' : 'passed'
   return {
     checkKey: 'platform_tasks', name: '后台任务运行状态', category: '平台', status,
-    detail: abnormal.length ? `${abnormal.length} 个后台任务失败或已停滞。` : starting.length ? `${starting.length} 个后台任务正在启动。` : `${tasks.length} 个后台任务运行正常。`,
+    detail: !tasks.length ? '未发现后台任务运行数据，无法判断。' : abnormal.length ? `${abnormal.length} 个后台任务失败或已停滞。` : starting.length ? `${starting.length} 个后台任务正在启动。` : `${tasks.length} 个后台任务运行正常。`,
     evidence: { total: tasks.length, abnormal: abnormal.map((item) => ({ key: item.key, name: item.name, health: item.health, error: item.lastError })), starting: starting.map((item) => item.name) },
   }
 }
@@ -89,25 +108,19 @@ async function checkPlatformTasks(): Promise<InspectionCheckResult> {
 async function checkHostsAgents(): Promise<InspectionCheckResult> {
   const now = new Date()
   const hosts = await prisma.host.findMany({ select: { id: true, ip: true, hostname: true, status: true, agentStatus: true, agentVersion: true, lastMetricAt: true, maintenanceEnabled: true, maintenanceUntil: true } })
-  const active = hosts.filter((host) => !host.maintenanceEnabled || (host.maintenanceUntil && host.maintenanceUntil <= now))
-  const abnormal = active.filter((host) => host.status !== '在线' || host.agentStatus !== '正常' || !host.lastMetricAt || now.getTime() - host.lastMetricAt.getTime() > 5 * 60_000)
+  const active = hosts.filter((host) => isActive(host, now.getTime()))
+  const abnormal = active.filter((host) => host.status !== '在线' || host.agentStatus !== '正常' || !isFresh(host.lastMetricAt, now.getTime(), METRIC_MAX_AGE_MS))
   const ratio = active.length ? abnormal.length / active.length : 0
   return {
-    checkKey: 'hosts_agents', name: '主机与 Agent', category: '主机', status: ratio > 0.25 ? 'failed' : abnormal.length ? 'warning' : 'passed',
-    detail: abnormal.length ? `${abnormal.length}/${active.length} 台非维护主机状态或心跳异常。` : `${active.length} 台非维护主机均在线且心跳正常。`,
+    checkKey: 'hosts_agents', name: '主机与 Agent', category: '主机', status: !active.length ? 'skipped' : ratio > 0.25 ? 'failed' : abnormal.length ? 'warning' : 'passed',
+    detail: !active.length ? '没有非维护主机，跳过主机与 Agent 检查。' : abnormal.length ? `${abnormal.length}/${active.length} 台非维护主机状态或心跳异常。` : `${active.length} 台非维护主机均在线且心跳正常。`,
     evidence: { total: hosts.length, active: active.length, maintenance: hosts.length - active.length, abnormal: abnormal.map((host) => ({ id: host.id, ip: host.ip, hostname: host.hostname, status: host.status, agentStatus: host.agentStatus, agentVersion: host.agentVersion, lastMetricAt: host.lastMetricAt?.toISOString() })) },
   }
 }
 
 async function checkResources(): Promise<InspectionCheckResult> {
-  const hosts = await prisma.host.findMany({ where: { status: '在线' }, select: { id: true, ip: true, hostname: true, cpu: true, memory: true, disk: true } })
-  const warning = hosts.filter((host) => Math.max(host.cpu, host.memory, host.disk) >= 80)
-  const critical = warning.filter((host) => Math.max(host.cpu, host.memory, host.disk) >= 90)
-  return {
-    checkKey: 'resources', name: '资源水位', category: '主机', status: critical.length ? 'failed' : warning.length ? 'warning' : 'passed',
-    detail: critical.length ? `${critical.length} 台在线主机资源使用率达到 90%。` : warning.length ? `${warning.length} 台在线主机资源使用率达到 80%。` : `${hosts.length} 台在线主机资源水位低于 80%。`,
-    evidence: { threshold: 80, hosts: warning.map((host) => ({ id: host.id, ip: host.ip, hostname: host.hostname, cpu: host.cpu, memory: host.memory, disk: host.disk })) },
-  }
+  const hosts = await prisma.host.findMany({ select: { id: true, ip: true, hostname: true, status: true, cpu: true, memory: true, disk: true, lastMetricAt: true, maintenanceEnabled: true, maintenanceUntil: true } })
+  return { checkKey: 'resources', name: '资源水位', category: '主机', ...evaluateResources(hosts) }
 }
 
 async function checkAlerts(): Promise<InspectionCheckResult> {
@@ -128,10 +141,12 @@ async function checkServicesContainers(): Promise<InspectionCheckResult> {
 }
 
 async function checkLogChain(): Promise<InspectionCheckResult> {
-  const statuses = await prisma.hostLogCollectionStatus.findMany({ include: { host: { select: { ip: true, hostname: true } } }, orderBy: { sampledAt: 'desc' } })
-  const staleCutoff = Date.now() - 10 * 60_000
-  const abnormal = statuses.filter((item) => item.status !== 'ok' || item.sampledAt.getTime() < staleCutoff || Boolean(item.errorMessage))
-  return { checkKey: 'log_chain', name: '日志采集链路', category: '日志', status: abnormal.length ? 'warning' : 'passed', detail: abnormal.length ? `${abnormal.length}/${statuses.length} 台已上报日志状态的主机存在异常或状态过期。` : `${statuses.length} 台主机的日志采集状态正常。`, evidence: { total: statuses.length, abnormal: abnormal.map((item) => ({ hostId: item.hostId, ip: item.host.ip, hostname: item.host.hostname, status: item.status, sampledAt: item.sampledAt.toISOString(), error: item.errorMessage })) } }
+  const [hosts, rules, statuses] = await Promise.all([
+    prisma.host.findMany({ select: { id: true, ip: true, hostname: true, group: true, maintenanceEnabled: true, maintenanceUntil: true } }),
+    prisma.logCollectionRule.findMany({ where: { enabled: true } }),
+    prisma.hostLogCollectionStatus.findMany(),
+  ])
+  return { checkKey: 'log_chain', name: '日志采集链路', category: '日志', ...evaluateLogs(hosts, rules, statuses) }
 }
 
 const checkHandlers: Record<InspectionCheckKey, () => Promise<InspectionCheckResult>> = {
@@ -144,26 +159,56 @@ const checkHandlers: Record<InspectionCheckKey, () => Promise<InspectionCheckRes
   log_chain: checkLogChain,
 }
 
-export async function runInspection(templateId: string, operator: string) {
+export async function runInspection(templateId: string, operator: string, trigger: 'manual' | 'scheduled' = 'manual') {
+  const result = await runDistributedJob(`inspection:${templateId}`, () => executeInspection(templateId, operator, trigger))
+  if (!result && trigger === 'manual') throw new HttpError(409, '该模板正在巡检，请稍后重试')
+  return result
+}
+
+async function executeInspection(templateId: string, operator: string, trigger: 'manual' | 'scheduled') {
   await ensureBuiltinInspectionTemplates()
   const template = await prisma.inspectionTemplate.findFirst({ where: { id: templateId, enabled: true } })
   if (!template) throw new Error('巡检模板不存在或已停用')
-  const run = await prisma.inspectionRun.create({ data: { templateId: template.id, templateName: template.name, status: 'running', summary: '巡检执行中', operator } })
-  const results: InspectionCheckResult[] = []
-  for (const key of jsonChecks(template.checks)) {
-    try {
-      results.push(await checkHandlers[key]())
-    } catch (error) {
-      results.push({ checkKey: key, name: key, category: '平台', status: 'failed', detail: `检查执行失败：${error instanceof Error ? error.message : String(error)}`, evidence: {} })
-    }
+  const now = new Date()
+  if (trigger === 'scheduled') {
+    // Recheck while holding the distributed template lock, including after restart.
+    if (!template.scheduleEnabled || !template.nextRunAt || template.nextRunAt > now) return undefined
   }
-  const failed = results.filter((item) => item.status === 'failed').length
-  const warning = results.filter((item) => item.status === 'warning').length
-  const status = failed ? 'failed' : warning ? 'warning' : 'passed'
-  const summary = `共检查 ${results.length} 项：通过 ${results.length - failed - warning}，关注 ${warning}，异常 ${failed}。`
-  await prisma.$transaction([
-    ...results.map((item, index) => prisma.inspectionRunItem.create({ data: { runId: run.id, checkKey: item.checkKey, name: item.name, category: item.category, status: item.status, detail: item.detail, evidence: item.evidence as Prisma.InputJsonValue, sortOrder: index } })),
-    prisma.inspectionRun.update({ where: { id: run.id }, data: { status, summary, completedAt: new Date() } }),
-  ])
-  return (await listInspectionRuns(100)).find((item) => item.id === run.id)
+  const data = { templateId: template.id, templateName: template.name, status: 'running', summary: '巡检执行中', operator, trigger }
+  const run = trigger === 'scheduled' ? await prisma.$transaction(async (tx) => {
+    const created = await tx.inspectionRun.create({ data })
+    await tx.inspectionTemplate.update({ where: { id: template.id }, data: { nextRunAt: nextInspectionTime(template.dailyTime, now), lastScheduledAt: now } })
+    return created
+  }) : await prisma.inspectionRun.create({ data })
+  try {
+    const results: InspectionCheckResult[] = []
+    for (const key of jsonChecks(template.checks)) {
+      try {
+        results.push(await checkHandlers[key]())
+      } catch (error) {
+        results.push({ checkKey: key, name: key, category: '平台', status: 'failed', detail: `检查执行失败：${error instanceof Error ? error.message : String(error)}`, evidence: {} })
+      }
+    }
+    const failed = results.filter((item) => item.status === 'failed').length
+    const warning = results.filter((item) => item.status === 'warning').length
+    const noData = results.filter((item) => item.status === 'no_data').length
+    const skipped = results.filter((item) => item.status === 'skipped').length
+    const passed = results.filter((item) => item.status === 'passed').length
+    const status = aggregateStatus(results.map((item) => item.status))
+    const summary = `共检查 ${results.length} 项：通过 ${passed}，关注 ${warning}，异常 ${failed}，数据不足 ${noData}，跳过 ${skipped}。`
+    await prisma.$transaction([
+      ...results.map((item, index) => prisma.inspectionRunItem.create({ data: { runId: run.id, checkKey: item.checkKey, name: item.name, category: item.category, status: item.status, detail: item.detail, evidence: item.evidence as Prisma.InputJsonValue, sortOrder: index } })),
+      prisma.inspectionRun.update({ where: { id: run.id }, data: { status, summary, completedAt: new Date() } }),
+    ])
+    if (trigger === 'scheduled' && template.notifyOnAbnormal && shouldNotifyInspection(status)) {
+      const notificationResults = await notifyInspection({ id: run.id, templateName: template.name, status, summary, items: results })
+      await prisma.inspectionRun.update({ where: { id: run.id }, data: { notificationResults } })
+    }
+    const completed = await prisma.inspectionRun.findUniqueOrThrow({ where: { id: run.id }, include: { items: { orderBy: { sortOrder: 'asc' } } } })
+    return { ...completed, startedAt: shanghaiTime(completed.startedAt), completedAt: completed.completedAt ? shanghaiTime(completed.completedAt) : undefined, createdAt: shanghaiTime(completed.createdAt) }
+  } catch (error) {
+    // Do not leave an unfinished run when persistence or notification bookkeeping fails.
+    await prisma.inspectionRun.updateMany({ where: { id: run.id, status: 'running' }, data: { status: 'failed', summary: `巡检执行失败：${error instanceof Error ? error.message : String(error)}`, completedAt: new Date() } }).catch(() => {})
+    throw error
+  }
 }

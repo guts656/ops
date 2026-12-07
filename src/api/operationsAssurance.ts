@@ -1,7 +1,9 @@
 import { http } from './http'
+import type { InspectionScheduleInput } from '../types/operationsAssurance'
 import type { ConfigBaseline, ConfigBaselineCheck, ConfigBaselineInput, InspectionRun, InspectionTemplate, NetworkProbeHistory, NetworkProbeInput, NetworkProbeRule } from '../types/operationsAssurance'
 
 export async function listInspectionTemplates() { return (await http.get<{ data: InspectionTemplate[] }>('/inspections/templates')).data.data }
+export async function updateInspectionSchedule(id: string, input: InspectionScheduleInput) { await http.put(`/inspections/templates/${id}/schedule`, input) }
 export async function listInspectionRuns() { return (await http.get<{ data: InspectionRun[] }>('/inspections/runs')).data.data }
 export async function runInspection(templateId: string) { return (await http.post<{ data: InspectionRun }>('/inspections/runs', { templateId })).data.data }
 

@@ -1,7 +1,8 @@
-export type InspectionStatus = 'passed' | 'warning' | 'failed' | 'running'
-export interface InspectionTemplate { id: string; name: string; description: string; checks: string[]; builtin: boolean }
+export type InspectionStatus = 'passed' | 'warning' | 'failed' | 'running' | 'no_data' | 'skipped'
+export interface InspectionScheduleInput { scheduleEnabled: boolean; dailyTime: string; notifyOnAbnormal: boolean }
+export interface InspectionTemplate extends InspectionScheduleInput { id: string; name: string; description: string; checks: string[]; builtin: boolean; nextRunAt?: string; lastScheduledAt?: string }
 export interface InspectionRunItem { id: string; checkKey: string; name: string; category: string; status: InspectionStatus; detail: string; evidence: Record<string, unknown> }
-export interface InspectionRun { id: string; templateId?: string; templateName: string; status: InspectionStatus; summary: string; operator: string; startedAt: string; completedAt?: string; items: InspectionRunItem[] }
+export interface InspectionRun { id: string; templateId?: string; templateName: string; status: InspectionStatus; summary: string; operator: string; trigger: 'manual' | 'scheduled'; notificationResults: string[]; startedAt: string; completedAt?: string; items: InspectionRunItem[] }
 
 export interface AssuranceHost { id: string; ip: string; hostname: string; os: 'Linux' | 'Windows'; group?: string; status?: string; agentStatus?: string; agentVersion?: string }
 export type BaselineStatus = 'unknown' | 'running' | 'compliant' | 'drift' | 'error'

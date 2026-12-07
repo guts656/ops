@@ -61,7 +61,7 @@ interface DeliveryOutcome {
 }
 
 function formatResult(channel: OutboundNotificationChannel, destination: WebhookDestination, outcome: DeliveryOutcome) {
-  const parts = [destination]
+  const parts: string[] = [destination]
   if (outcome.httpStatus !== undefined) parts.push(`HTTP ${outcome.httpStatus}`)
   if (outcome.providerCode !== undefined) parts.push(`errcode=${outcome.providerCode}`)
   if (outcome.providerMessage) parts.push(`errmsg=${compact(outcome.providerMessage, 180)}`)

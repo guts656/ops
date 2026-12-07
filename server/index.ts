@@ -48,6 +48,7 @@ import { startHostOfflineWatchdog } from './services/hostOfflineWatchdog.ts'
 import { startAgentLogUploadWatchdog } from './services/agentLogUploadWatchdog.ts'
 import { startWindowsWeeklyMaintenanceScheduler } from './services/windowsWeeklyMaintenanceScheduler.ts'
 import { startConfigBaselineScheduler } from './services/configBaselineScheduler.ts'
+import { startInspectionScheduler } from './services/inspectionScheduler.ts'
 import { startNetworkProbeScheduler } from './services/networkProbeScheduler.ts'
 import { setupRealtime } from './services/realtime.ts'
 import { cleanupIgnoredWindowsServiceMonitoring, cleanupLinuxServiceMonitoring } from './data/hostServices.ts'
@@ -152,6 +153,7 @@ async function startServer() {
     startAgentLogUploadWatchdog()
     startWindowsWeeklyMaintenanceScheduler()
     startConfigBaselineScheduler()
+    startInspectionScheduler()
     startNetworkProbeScheduler()
     startPlaneCollectionScheduler()
     startXMonitor2Collector()

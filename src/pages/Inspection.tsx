@@ -7,9 +7,11 @@ import { queryHosts } from '../api/hosts'
 import { getErrorMessage } from '../api/http'
 import type { ConfigBaseline, ConfigBaselineCheck, ConfigBaselineInput, InspectionRun, InspectionTemplate, NetworkProbeHistory, NetworkProbeInput, NetworkProbeRule, NetworkProbeType } from '../types/operationsAssurance'
 import type { Host } from '../types/host'
+import { InspectionSchedule } from '../components/InspectionSchedule'
 
 const alertLevels = ['紧急', '严重', '警告', '提示'] as const
 const statusMeta: Record<string, { text: string; color: string }> = {
+  no_data: { text: '数据不足', color: 'orange' }, skipped: { text: '无检查对象', color: 'default' },
   passed: { text: '通过', color: 'green' }, warning: { text: '需关注', color: 'orange' }, failed: { text: '异常', color: 'red' }, running: { text: '执行中', color: 'processing' },
   unknown: { text: '未检查', color: 'default' }, compliant: { text: '一致', color: 'green' }, drift: { text: '有漂移', color: 'red' }, error: { text: '检查失败', color: 'red' }, healthy: { text: '正常', color: 'green' },
 }
@@ -26,17 +28,21 @@ function InspectionPanel() {
   const load = async () => { const [nextTemplates, nextRuns] = await Promise.all([listInspectionTemplates(), listInspectionRuns()]); setTemplates(nextTemplates); setRuns(nextRuns); setTemplateId((value) => value || nextTemplates[0]?.id) }
   useEffect(() => { void load().catch((error) => message.error(getErrorMessage(error, '加载巡检数据失败'))) }, [])
   const latest = runs[0]
+  const selectedTemplate = templates.find((item) => item.id === templateId)
   const execute = async () => { if (!templateId) return; setRunning(true); try { const result = await runInspection(templateId); message.success('真实巡检已完成'); await load(); setDetail(result) } catch (error) { message.error(getErrorMessage(error, '巡检执行失败')) } finally { setRunning(false) } }
   const columns: ColumnsType<InspectionRun> = [
     { title: '巡检模板', dataIndex: 'templateName', width: 200, render: (value) => <Typography.Text strong>{value}</Typography.Text> },
     { title: '结果', dataIndex: 'status', width: 100, render: (value) => <StatusTag value={value} /> },
+    { title: '来源', dataIndex: 'trigger', width: 80, render: (value) => value === 'scheduled' ? '定时' : '手动' },
+    { title: '通知结果', dataIndex: 'notificationResults', width: 180, render: (value: string[]) => value?.length ? value.join('；') : '未发送' },
     { title: '摘要', dataIndex: 'summary', ellipsis: true }, { title: '执行人', dataIndex: 'operator', width: 130 }, { title: '开始时间', dataIndex: 'startedAt', width: 170 },
     { title: '操作', width: 90, render: (_, record) => <Button size="small" icon={<HistoryOutlined />} onClick={() => setDetail(record)}>证据</Button> },
   ]
   return <Space direction="vertical" size="large" style={{ width: '100%' }}>
     <Alert type="info" showIcon message="真实数据巡检" description="巡检直接查询当前数据库、后台任务、主机心跳、资源水位、告警、服务容器和日志采集状态；每次结果及证据都会留档。" />
-    <Row gutter={[16, 16]}><Col xs={12} lg={6}><Card><Statistic title="已执行" value={runs.length} prefix={<AuditOutlined />} /></Card></Col><Col xs={12} lg={6}><Card><Statistic title="最近结果" value={latest ? statusMeta[latest.status]?.text : '未执行'} valueStyle={{ color: latest?.status === 'failed' ? '#cf1322' : latest?.status === 'warning' ? '#d46b08' : '#389e0d' }} /></Card></Col><Col xs={24} lg={12}><Card><Space.Compact block><Select value={templateId} onChange={setTemplateId} options={templates.map((item) => ({ value: item.id, label: item.name }))} style={{ flex: 1 }} /><Button type="primary" icon={<PlayCircleOutlined />} loading={running} onClick={() => void execute()}>开始巡检</Button></Space.Compact><Typography.Text type="secondary">{templates.find((item) => item.id === templateId)?.description}</Typography.Text></Card></Col></Row>
-    <Card title="巡检历史" extra={<Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>}><Table rowKey="id" columns={columns} dataSource={runs} pagination={{ pageSize: 10 }} /></Card>
+    <Row gutter={[16, 16]}><Col xs={12} lg={6}><Card><Statistic title="已执行" value={runs.length} prefix={<AuditOutlined />} /></Card></Col><Col xs={12} lg={6}><Card><Statistic title="最近结果" value={latest ? statusMeta[latest.status]?.text : '未执行'} valueStyle={{ color: latest?.status === 'failed' ? '#cf1322' : latest?.status === 'warning' || latest?.status === 'no_data' ? '#d46b08' : latest?.status === 'passed' ? '#389e0d' : '#8c8c8c' }} /></Card></Col><Col xs={24} lg={12}><Card><Space.Compact block><Select value={templateId} onChange={setTemplateId} options={templates.map((item) => ({ value: item.id, label: item.name }))} style={{ flex: 1 }} /><Button type="primary" icon={<PlayCircleOutlined />} loading={running} onClick={() => void execute()}>开始巡检</Button></Space.Compact><Typography.Text type="secondary">{templates.find((item) => item.id === templateId)?.description}</Typography.Text></Card></Col></Row>
+    {selectedTemplate && <InspectionSchedule key={`${selectedTemplate.id}:${selectedTemplate.scheduleEnabled}:${selectedTemplate.dailyTime}:${selectedTemplate.notifyOnAbnormal}`} template={selectedTemplate} onSaved={load} />}
+    <Card title="巡检历史" extra={<Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>}><Table rowKey="id" columns={columns} dataSource={runs} pagination={{ pageSize: 10 }} scroll={{ x: 1100 }} /></Card>
     <Drawer title={`巡检证据 · ${detail?.templateName || ''}`} open={Boolean(detail)} onClose={() => setDetail(undefined)} width={760}>{detail?.items.map((item) => <Card key={item.id} size="small" style={{ marginBottom: 12 }} title={<Space><span>{item.name}</span><StatusTag value={item.status} /></Space>}><Typography.Paragraph>{item.detail}</Typography.Paragraph><Typography.Text type="secondary"><pre style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{JSON.stringify(item.evidence, null, 2)}</pre></Typography.Text></Card>)}</Drawer>
   </Space>
 }
