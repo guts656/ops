@@ -31,6 +31,7 @@ import Xm2Converter from './pages/Xm2Converter'
 import SslCertificateMonitor from './pages/SslCertificateMonitor'
 import SelfHealingRules from './pages/SelfHealingRules'
 import ServiceTopology from './pages/ServiceTopology'
+import ServiceDetail, { ServiceDirectory } from './pages/ServiceOverview'
 import Settings from './pages/Settings'
 import PlatformOperations from './pages/PlatformOperations'
 import CapacityPlanning from './pages/CapacityPlanning'
@@ -133,6 +134,8 @@ function MainLayout() {
             <Route path="/ssl-certificates" element={<ProtectedRoute permission={PERMISSIONS.SSL_CERTIFICATES_VIEW}><SslCertificateMonitor /></ProtectedRoute>} />
             <Route path="/xm2-convert" element={<ProtectedRoute permission={PERMISSIONS.LOGS_MANAGE}><Xm2Converter /></ProtectedRoute>} />
             <Route path="/topology" element={<ProtectedRoute permission={PERMISSIONS.TOPOLOGY_VIEW}><ServiceTopology /></ProtectedRoute>} />
+            <Route path="/services" element={<ProtectedRoute permission={PERMISSIONS.HOSTS_VIEW}><ServiceDirectory /></ProtectedRoute>} />
+            <Route path="/services/:kind/:id" element={<ProtectedRoute permission={PERMISSIONS.HOSTS_VIEW}><ServiceDetail /></ProtectedRoute>} />
             <Route path="/hosts" element={<ProtectedRoute permission={PERMISSIONS.HOSTS_VIEW}><Hosts /></ProtectedRoute>} />
             <Route path="/capacity-planning" element={<ProtectedRoute permission={PERMISSIONS.HOSTS_VIEW}><CapacityPlanning /></ProtectedRoute>} />
             <Route path="/hosts/:id" element={<ProtectedRoute permission={PERMISSIONS.HOSTS_VIEW}><HostDetail /></ProtectedRoute>} />

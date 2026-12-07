@@ -1,4 +1,4 @@
-import type { Prisma, Topology, TopologyEdge, TopologyNode } from '../../src/generated/prisma/client'
+import { Prisma, type Topology, type TopologyEdge, type TopologyNode } from '../../src/generated/prisma/client'
 import { prisma } from '../db/prisma'
 import { isTopologyVisibleHostService } from './hostServices'
 
@@ -22,6 +22,7 @@ export interface TopologyNodeInput {
   type: TopologyNodeType
   status?: string
   description?: string
+  boSetting?: { environment: string; service: string; version: string } | null
   x?: number
   y?: number
 }
@@ -112,6 +113,7 @@ function normalizeNodeInput(input: TopologyNodeInput) {
     type: input.type,
     status: input.status?.trim() || '稳定',
     description: input.description?.trim() || '',
+    boSetting: input.boSetting === null ? Prisma.DbNull : input.boSetting,
     x: clampPosition(input.x, 80),
     y: clampPosition(input.y, 80),
   }
@@ -145,6 +147,7 @@ function toPlainNode(node: TopologyNode) {
     type: node.type as TopologyNodeType,
     status: node.status,
     description: node.description,
+    boSetting: node.boSetting,
     x: node.x,
     y: node.y,
     createdAt: node.createdAt.toISOString(),

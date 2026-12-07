@@ -1,5 +1,6 @@
 import { Button, Card, Empty, Popconfirm, Space, Table, Tag, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
+import { Link } from 'react-router-dom'
 import PermissionGate from '../auth/PermissionGate'
 import { PERMISSIONS } from '../../config/permissions'
 import type { HostServiceItem } from '../../types/service'
@@ -36,7 +37,7 @@ function isHealthy(status: string) {
 
 export default function HostServicePanel({ services = [], onStart, onStop, onRestart, onIgnore, onDelete }: Props) {
   const columns: ColumnsType<HostServiceItem> = [
-    { title: '服务', dataIndex: 'name', render: (value) => <Typography.Text strong>{value}</Typography.Text> },
+    { title: '服务', dataIndex: 'name', render: (value, record) => <Link to={`/services/service/${encodeURIComponent(record.id)}`}>{value}</Link> },
     { title: '状态', dataIndex: 'status', width: 120, render: (value) => <Tag color={statusColor[String(value)] || statusColor[String(value).toLowerCase()] || 'blue'}>{value}</Tag> },
     { title: '端口', dataIndex: 'port', width: 90, render: (value) => value || '-' },
     { title: '协议', dataIndex: 'protocol', width: 100, render: (value) => value || '-' },

@@ -31,6 +31,7 @@ import networkProbesRouter from './routes/networkProbes.ts'
 import topologyRouter from './routes/topology.ts'
 import capacityPlanningRouter from './routes/capacityPlanning.ts'
 import protectionStatusRouter from './routes/protectionStatus.ts'
+import servicesRouter from './routes/services.ts'
 import { corsOrigin, isProduction, validateSecurityEnv } from './config/env.ts'
 import { prisma } from './db/prisma.ts'
 import { errorHandler } from './middleware/errorHandler.ts'
@@ -124,6 +125,7 @@ app.use('/api/network-probes', networkProbesRouter)
 app.use('/api/topology', topologyRouter)
 app.use('/api/capacity-planning', capacityPlanningRouter)
 app.use('/api/protection-status', protectionStatusRouter)
+app.use('/api/services', servicesRouter)
 app.use(errorHandler)
 
 setupRealtime(server)

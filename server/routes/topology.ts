@@ -12,9 +12,15 @@ const topologySchema = z.object({
   remark: z.string().trim().max(500).optional(),
 })
 
+const boSettingSchema = z.object({
+  environment: z.string().trim().min(1).max(80),
+  service: z.string().trim().min(1).max(120),
+  version: z.string().trim().min(1).max(120),
+}).nullable().optional()
+
 const canvasSchema = z.object({
   version: z.coerce.number().int().min(1).default(1),
-  items: z.array(z.unknown()).max(500).default([]),
+  items: z.array(z.object({ boSetting: boSettingSchema }).passthrough()).max(500).default([]),
 })
 
 const nodeSchema = z.object({
@@ -22,6 +28,7 @@ const nodeSchema = z.object({
   type: z.enum(['business', 'service', 'host', 'database', 'middleware', 'agent', 'container', 'note']),
   status: z.string().trim().max(30).optional(),
   description: z.string().trim().max(500).optional(),
+  boSetting: boSettingSchema,
   x: z.coerce.number().int().min(0).max(1400).optional(),
   y: z.coerce.number().int().min(0).max(1400).optional(),
 })

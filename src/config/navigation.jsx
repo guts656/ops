@@ -26,6 +26,7 @@ export const navigationItems = [
   { key: '/', path: '/', section: 'overview', icon: <DashboardOutlined />, label: '仪表盘', title: '仪表盘', subtitle: '生产环境实时态势、资源水位和服务健康概览', permission: PERMISSIONS.DASHBOARD_VIEW },
   { key: '/alerts', path: '/alerts', section: 'overview', icon: <AlertOutlined />, label: '告警中心', title: '告警中心', subtitle: '集中处理告警并辅助定位故障根因', permission: PERMISSIONS.ALERTS_VIEW },
   { key: '/hosts', path: '/hosts', section: 'hosts', icon: <CloudServerOutlined />, label: '主机管理', title: '主机管理', subtitle: '统一管理主机纳管、Agent 生命周期、资源趋势和审计日志', permission: PERMISSIONS.HOSTS_VIEW },
+  { key: '/services', path: '/services', section: 'hosts', icon: <ApiOutlined />, label: '服务目录', title: '服务目录', subtitle: '按服务查看实例、告警、日志、拓扑和变更', permission: PERMISSIONS.HOSTS_VIEW },
   { key: '/capacity-planning', path: '/capacity-planning', section: 'hosts', icon: <LineChartOutlined />, label: '容量规划', title: '容量规划', subtitle: '主机资源峰值、增长趋势和高水位预测', permission: PERMISSIONS.HOSTS_VIEW },
   { key: '/inspection', path: '/inspection', section: 'hosts', icon: <SafetyCertificateOutlined />, label: '巡检与探测', title: '巡检与探测', subtitle: '真实巡检、配置基线与通用网络探测', permission: PERMISSIONS.INSPECTION_VIEW },
   { key: '/protection-status', path: '/protection-status', section: 'hosts', icon: <FileProtectOutlined />, label: '防护状态', title: '防护状态', subtitle: '按主机查看防火墙、防病毒、备份与配置基线', permission: PERMISSIONS.INSPECTION_VIEW },
@@ -69,6 +70,7 @@ const forbiddenMeta = {
 
 export function getPageMeta(pathname) {
   if (pathname.startsWith('/hosts/')) return hostDetailMeta
+  if (pathname.startsWith('/services/')) return { key: '/services', title: '服务详情', permission: PERMISSIONS.HOSTS_VIEW }
   if (pathname === '/403') return forbiddenMeta
   return navigationItems.find((item) => item.path === pathname) ?? navigationItems[0]
 }

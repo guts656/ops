@@ -1073,6 +1073,7 @@ model TopologyNode {
   type        String
   status      String         @default("稳定")
   description String         @default("")
+  boSetting   Json?          @map("bo_setting")
   x           Int            @default(80)
   y           Int            @default(80)
   topology    Topology       @relation(fields: [topologyId], references: [id], onDelete: Cascade)

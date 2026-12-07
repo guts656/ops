@@ -4,6 +4,12 @@ export type TopologyCanvasArrowDirection = 'forward' | 'backward' | 'both' | 'no
 export type TopologyCanvasBindingSide = 'top' | 'right' | 'bottom' | 'left'
 export type TopologyNodeType = 'business' | 'service' | 'host' | 'database' | 'middleware' | 'agent' | 'container' | 'note'
 
+export interface TopologyBoSetting {
+  environment: string
+  service: string
+  version: string
+}
+
 export interface TopologyCanvasBinding {
   itemId: string
   side: TopologyCanvasBindingSide
@@ -28,6 +34,7 @@ export interface TopologyCanvasItem {
   direction?: TopologyCanvasArrowDirection
   startBinding?: TopologyCanvasBinding
   endBinding?: TopologyCanvasBinding
+  boSetting?: TopologyBoSetting | null
 }
 
 export interface TopologyCanvasData {
@@ -60,6 +67,7 @@ export interface TopologyNode {
   type: TopologyNodeType
   status: string
   description: string
+  boSetting?: TopologyBoSetting | null
   x: number
   y: number
   hostId?: string
@@ -90,6 +98,7 @@ export interface TopologyNodeInput {
   type: TopologyNodeType
   status?: string
   description?: string
+  boSetting?: TopologyBoSetting | null
   x?: number
   y?: number
 }

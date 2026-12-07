@@ -1,7 +1,9 @@
 import { ApiOutlined, CloudServerOutlined, DatabaseOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
 import { Button, Card, Col, Empty, Flex, Form, Input, Modal, Popconfirm, Radio, Row, Select, Space, Spin, Statistic, Table, Tag, Typography, message } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import PermissionGate from '../components/auth/PermissionGate'
+import TopologyBoSetting, { BoSettingBadge } from '../components/TopologyBoSetting'
 import { PERMISSIONS } from '../config/permissions'
 import { createTopology, createTopologyEdge, createTopologyNode, deleteTopology, deleteTopologyEdge, deleteTopologyNode, getTopologies, getTopology, syncDynamicTopology, updateTopology, updateTopologyCanvas, updateTopologyEdge, updateTopologyLayout, updateTopologyNode } from '../api/topology'
 import { getErrorMessage } from '../api/http'
@@ -480,6 +482,9 @@ function TopologyCanvas({ graph, selectedId, onSelect, onMove, readonly }) {
 }
 
 export default function ServiceTopology() {
+  const [searchParams] = useSearchParams()
+  const requestedTopologyId = searchParams.get('topologyId')
+  const requestedNodeId = searchParams.get('nodeId')
   const [topologies, setTopologies] = useState([])
   const [currentTopologyId, setCurrentTopologyId] = useState()
   const [editingTopology, setEditingTopology] = useState()
@@ -534,11 +539,11 @@ export default function ServiceTopology() {
   const nodesById = useMemo(() => new Map(visibleGraph.nodes.map((node) => [node.id, node])), [visibleGraph.nodes])
   const nodeOptions = graph.nodes.map((node) => ({ value: node.id, label: node.name }))
 
-  const load = useCallback(async (topologyId) => {
+  const load = useCallback(async (topologyId, nodeId) => {
     setLoading(true)
     try {
       const topologyItems = await getTopologies()
-      const nextTopologyId = topologyId || topologyItems[0]?.id
+      const nextTopologyId = topologyItems.some((topology) => topology.id === topologyId) ? topologyId : topologyItems[0]?.id
       const nextTopology = topologyItems.find((topology) => topology.id === nextTopologyId)
       const data = nextTopologyId && nextTopology?.mode !== 'canvas' ? await getTopology(nextTopologyId) : { nodes: [], edges: [] }
       const nextCanvasData = normalizeCanvasData(nextTopology?.canvasData)
@@ -546,7 +551,10 @@ export default function ServiceTopology() {
       setCurrentTopologyId(nextTopologyId)
       setGraph(data)
       setCanvasData(nextCanvasData)
-      setSelectedId((current) => current && data.nodes.some((node) => node.id === current) ? current : data.nodes[0]?.id)
+      setSelectedId((current) => {
+        const candidate = nodeId || current
+        return data.nodes.some((node) => node.id === candidate) ? candidate : data.nodes[0]?.id
+      })
       setSelectedCanvasId((current) => current && nextCanvasData.items.some((item) => item.id === current) ? current : nextCanvasData.items[0]?.id)
       setLayoutDirty(false)
       setCanvasDirty(false)
@@ -558,9 +566,9 @@ export default function ServiceTopology() {
   }, [])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void load(), 0)
+    const timer = window.setTimeout(() => void load(requestedTopologyId, requestedNodeId), 0)
     return () => window.clearTimeout(timer)
-  }, [load])
+  }, [load, requestedTopologyId, requestedNodeId])
 
   function updateFilter(key, value) {
     setFilters((current) => ({ ...current, [key]: value }))
@@ -644,13 +652,13 @@ export default function ServiceTopology() {
   function openCreateNode() {
     if (!currentTopologyId) return
     setEditingNode(undefined)
-    nodeForm.setFieldsValue({ name: '', type: 'service', status: '稳定', description: '', x: 80, y: 80 })
+    nodeForm.setFieldsValue({ name: '', type: 'service', status: '稳定', description: '', x: 80, y: 80, boSetting: null })
     setNodeModalOpen(true)
   }
 
   function openEditNode(node) {
     setEditingNode(node)
-    nodeForm.setFieldsValue(node)
+    nodeForm.setFieldsValue({ ...node, boSetting: node.boSetting ?? null })
     setNodeModalOpen(true)
   }
 
@@ -972,6 +980,11 @@ export default function ServiceTopology() {
                     </Row>
                   </Form>
                   <PermissionGate permission={PERMISSIONS.TOPOLOGY_MANAGE}>
+                    {selectedCanvasItem.type !== 'arrow' && (
+                      canManageTopology
+                        ? <TopologyBoSetting key={selectedCanvasItem.id} value={selectedCanvasItem.boSetting} onChange={(boSetting) => updateCanvasItem(selectedCanvasItem.id, { boSetting })} />
+                        : <BoSettingBadge binding={selectedCanvasItem.boSetting} />
+                    )}
                     <Popconfirm title="删除该画板元素？" onConfirm={() => removeCanvasItem(selectedCanvasItem.id)}>
                       <Button danger icon={<DeleteOutlined />}>删除元素</Button>
                     </Popconfirm>
@@ -1038,6 +1051,7 @@ export default function ServiceTopology() {
                         {selectedNode.environment && <Tag color={selectedNode.environment === '生产' ? 'red' : 'blue'}>环境：{selectedNode.environment}</Tag>}
                         {selectedNode.tags?.map((tag) => <Tag key={tag}>{tag}</Tag>)}
                         <Tag>坐标：{selectedNode.x}, {selectedNode.y}</Tag>
+                        <BoSettingBadge binding={selectedNode.boSetting} />
                       </Flex>
                       <PermissionGate permission={PERMISSIONS.TOPOLOGY_MANAGE}>
                         <Space>
@@ -1105,6 +1119,7 @@ export default function ServiceTopology() {
           <Form.Item name="type" label="节点类型" rules={[{ required: true, message: '请选择节点类型' }]}><Select options={nodeTypeOptions} /></Form.Item>
           <Form.Item name="status" label="状态"><Input maxLength={30} placeholder="例如：稳定、重点、异常" /></Form.Item>
           <Form.Item name="description" label="说明"><Input.TextArea rows={4} maxLength={500} /></Form.Item>
+          <Form.Item name="boSetting"><TopologyBoSetting key={editingNode?.id ?? 'new'} /></Form.Item>
           <Row gutter={12}>
             <Col span={12}><Form.Item name="x" label="X 坐标"><Input type="number" /></Form.Item></Col>
             <Col span={12}><Form.Item name="y" label="Y 坐标"><Input type="number" /></Form.Item></Col>
