@@ -202,6 +202,7 @@ export default function BatchJobs() {
       content: (
         <Space direction="vertical">
           <Typography.Text>任务类型：{typeLabel[job.type]}</Typography.Text>
+          {job.targets.some((target) => target.outcomeUnknown) && <Alert type="warning" showIcon message="存在远端结果待确认的主机，请核验文件或进程状态后再重跑。" />}
           <Typography.Text type="danger">远程超时或 API 中断不代表命令未执行，失败主机可能已经产生部分副作用。请先确认目标状态，并确保脚本或操作可以安全重复执行。</Typography.Text>
           <Typography.Text type="secondary">重复请求会返回同一重跑任务，不会再次创建执行。</Typography.Text>
         </Space>
@@ -221,7 +222,7 @@ export default function BatchJobs() {
 
   const jobColumns: ColumnsType<BatchJob> = [
     { title: '任务名称', dataIndex: 'name', render: (_, record) => <Space direction="vertical" size={0}><Typography.Text strong>{record.name}</Typography.Text><Typography.Text type="secondary">{typeLabel[record.type]}</Typography.Text></Space> },
-    { title: '状态', dataIndex: 'status', render: (value) => <Tag color={statusColor[value]}>{statusText(value)}</Tag> },
+    { title: '状态', dataIndex: 'status', render: (value, record) => <Tag color={record.targets.some((target) => target.outcomeUnknown) ? 'orange' : statusColor[value]}>{record.targets.some((target) => target.outcomeUnknown) ? '结果待确认' : statusText(value)}</Tag> },
     { title: '进度', width: 150, render: (_, record) => <Progress percent={jobProgress(record)} size="small" status={record.status === 'failed' ? 'exception' : record.status === 'success' ? 'success' : 'active'} /> },
     { title: '目标', render: (_, record) => `${record.successTargets}/${record.totalTargets} 成功，${record.failedTargets} 失败` },
     {
@@ -238,7 +239,7 @@ export default function BatchJobs() {
 
   const targetColumns: ColumnsType<BatchJobTarget> = [
     { title: '主机', render: (_, record) => <Space direction="vertical" size={0}><Typography.Text>{record.hostIp}</Typography.Text><Typography.Text type="secondary">{record.hostname}</Typography.Text></Space> },
-    { title: '状态', dataIndex: 'status', render: (value) => <Tag color={statusColor[value]}>{statusText(value)}</Tag> },
+    { title: '状态', dataIndex: 'status', render: (value, record) => <Tag color={record.outcomeUnknown ? 'orange' : statusColor[value]}>{record.outcomeUnknown ? '结果待确认' : statusText(value)}</Tag> },
     { title: '远端路径', dataIndex: 'remotePath', render: (value) => value || '-' },
     { title: '退出码', dataIndex: 'exitCode', render: (value) => value ?? '-' },
     { title: '摘要', dataIndex: 'summary' },
@@ -253,7 +254,7 @@ export default function BatchJobs() {
       width: 190,
       render: (_, record) => <Space direction="vertical" size={0}><Typography.Text strong>{record.hostIp}</Typography.Text><Typography.Text type="secondary">{record.hostname}</Typography.Text></Space>,
     },
-    { title: '状态', dataIndex: 'status', width: 90, render: (value) => <Tag color={statusColor[value]}>{statusText(value)}</Tag> },
+    { title: '状态', dataIndex: 'status', width: 90, render: (value, record) => <Tag color={record.outcomeUnknown ? 'orange' : statusColor[value]}>{record.outcomeUnknown ? '结果待确认' : statusText(value)}</Tag> },
     {
       title: '文件信息',
       width: 260,
@@ -327,11 +328,13 @@ export default function BatchJobs() {
           setSelectedFile(undefined)
         }}
         onOk={() => form.submit()}
+        okText="创建并执行"
+        cancelText="取消"
         confirmLoading={submitting}
         width={820}
         destroyOnHidden
       >
-        <Form form={form} layout="vertical" initialValues={{ type: 'upload_file', targetMode: 'hosts', targetOs: 'Linux', maxFileSize: DEFAULT_FILE_READ_LIMIT }} onFinish={submit}>
+        <Form form={form} layout="vertical" initialValues={{ type: 'upload_file', targetMode: 'hosts', targetOs: 'Linux', maxFileSize: DEFAULT_FILE_READ_LIMIT, connectTimeoutSeconds: 15, executionTimeoutSeconds: 120, fileTimeoutSeconds: 120 }} onFinish={submit}>
           <Form.Item name="name" label="任务名称" rules={[{ required: true, message: '请输入任务名称' }]}><Input placeholder="例如：批量对比配置文件" /></Form.Item>
           <Form.Item name="type" label="任务类型" rules={[{ required: true }]}><Radio.Group optionType="button" buttonStyle="solid" options={[{ label: '批量上传文件', value: 'upload_file' }, { label: '批量执行脚本', value: 'run_script' }, { label: '小文件对比', value: 'compare_file' }, { label: '小文件下载', value: 'download_file' }]} /></Form.Item>
           <Form.Item name="targetOs" label="目标系统" rules={[{ required: true }]}><Radio.Group optionType="button" buttonStyle="solid" onChange={() => form.setFieldsValue({ hostIds: [], hostGroup: undefined })} options={[{ label: 'Linux', value: 'Linux' }, { label: 'Windows', value: 'Windows' }]} /></Form.Item>
@@ -399,6 +402,13 @@ export default function BatchJobs() {
               <Input.TextArea rows={10} placeholder={targetOs === 'Windows' ? 'Write-Output $env:COMPUTERNAME\nGet-Date\nGet-PSDrive C' : '#!/bin/bash\nset -e\nhostname\ndf -h /'} />
             </Form.Item>
           )}
+          <Row gutter={16}>
+            {targetOs === 'Linux' && <Col span={12}><Form.Item name="connectTimeoutSeconds" label="连接超时（秒）" rules={[{ required: true, type: 'number', min: 1, max: 120 }]}><InputNumber min={1} max={120} precision={0} style={{ width: '100%' }} /></Form.Item></Col>}
+            <Col span={12}>
+              {jobType === 'run_script' ? <Form.Item name="executionTimeoutSeconds" label="脚本执行超时（秒）" rules={[{ required: true, type: 'number', min: 1, max: targetOs === 'Windows' ? 120 : 3600 }]} extra={targetOs === 'Windows' ? '使用现有 Agent，最长 120 秒。超时后需核验远端状态。' : '从脚本开始执行计时，最长 1 小时。超时后需核验远端状态。'}><InputNumber min={1} max={targetOs === 'Windows' ? 120 : 3600} precision={0} style={{ width: '100%' }} /></Form.Item>
+                : <Form.Item name="fileTimeoutSeconds" label={targetOs === 'Windows' ? '文件执行预算（秒）' : '单步文件操作超时（秒）'} rules={[{ required: true, type: 'number', min: 1, max: 3600 }]} extra={targetOs === 'Windows' ? '用于计算回传等待期限；超时不会保证远端文件操作停止。' : '每次传输、读取或校验的等待上限。'}><InputNumber min={1} max={3600} precision={0} style={{ width: '100%' }} /></Form.Item>}
+            </Col>
+          </Row>
         </Form>
       </Modal>
 
@@ -416,6 +426,8 @@ export default function BatchJobs() {
             children: (
               <Space direction="vertical" style={{ width: '100%' }}>
                 <Alert showIcon type={selectedJob.status === 'failed' ? 'error' : selectedJob.status === 'partial' ? 'warning' : selectedJob.status === 'running' ? 'info' : 'success'} message={`${statusText(selectedJob.status)}：${selectedJob.summary}`} description={selectedJob.status === 'running' ? '任务执行中，页面会每 5 秒自动刷新。' : '这里直接展示每台主机的 stdout/stderr；原始明细日志仍保留在“主机明细”页签。'} />
+                <Typography.Text type="secondary">连接超时：{selectedJob.connectTimeoutSeconds ?? 15} 秒；脚本执行：{selectedJob.executionTimeoutSeconds ?? 120} 秒；文件操作：{selectedJob.fileTimeoutSeconds ?? 120} 秒。重跑沿用这些配置。</Typography.Text>
+                {selectedJob.targets.some((target) => target.outcomeUnknown) && <Alert type="warning" showIcon message="部分主机远端结果待确认：超时或连接中断不代表操作未执行，请核验后再重跑。" />}
                 <Table rowKey="id" columns={resultColumns} dataSource={selectedTargets} pagination={false} />
               </Space>
             ),

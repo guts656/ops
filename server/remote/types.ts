@@ -13,6 +13,7 @@ export interface RemoteConnectionInput {
   privateKey?: string
   os: OsType
   timeoutMs?: number
+  connectTimeoutMs?: number
 }
 
 export interface RemoteCommandResult {
@@ -22,6 +23,8 @@ export interface RemoteCommandResult {
   summary: string
   hostname?: string
   osVersion?: string
+  failureKind?: string
+  outcomeUnknown?: boolean
   timedOut?: boolean
   timeoutMs?: number
 }

@@ -13,7 +13,7 @@ assert.match(batchData, /type: 'batch_file_operation'/, 'Windows batch file oper
 assert.match(batchData, /WINDOWS_BATCH_FILE_MIN_AGENT_VERSION = 'v2\.10\.18'/, 'backend should require complete Windows file-transfer support')
 assert.match(batchData, /fileContentBase64: content !== undefined \? content\.toString\('base64'\) : undefined/, 'Windows upload payload should preserve zero-byte file content')
 assert.match(batchData, /completeWindowsBatchFileAgentResult/, 'Windows file operation results should be ingested into batch targets')
-assert.match(batchData, /WINDOWS_BATCH_JOB_TIMEOUT_MS = 5 \* 60 \* 1000/, 'Windows Agent batch jobs should have a bounded callback timeout')
+assert.match(batchData, /agentResultTimeoutMs\(agentJob.status, payload.timeoutSeconds\)/, 'Agent callback deadline should account for the configured execution budget')
 assert.match(batchData, /export async function recoverStaleWindowsBatchJobs/, 'stale Windows Agent batch jobs should be recoverable')
 assert.match(batchData, /exitCode: 124/, 'timed out Windows Agent batch targets should expose a timeout exit code')
 assert.match(batchData, /Windows 主机 Agent 未在线或未正常/, 'Windows Agent readiness should be validated before queuing scripts')

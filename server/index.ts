@@ -1,3 +1,4 @@
+import { startBatchJobWatchdog } from './services/batchJobWatchdog.ts'
 import { createServer } from 'node:http'
 import cors from 'cors'
 import dotenv from 'dotenv'
@@ -106,6 +107,7 @@ async function startServer() {
   if (cleaned) console.log(`Cleaned ${cleaned} expired batch upload sources`)
 
   server.listen(port, () => {
+    startBatchJobWatchdog()
     setInterval(() => {
       void cleanupExpiredBatchJobSources().catch((error) => console.error('Batch upload source cleanup failed:', error))
     }, 60 * 60 * 1000)

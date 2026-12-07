@@ -19,7 +19,7 @@ function connect(input: RemoteConnectionInput) {
     const timer = windowlessTimeout(() => {
       client.end()
       reject(new Error('SSH 连接超时'))
-    }, input.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+    }, input.connectTimeoutMs ?? input.timeoutMs ?? DEFAULT_TIMEOUT_MS)
 
     client
       .on('ready', () => {
@@ -39,7 +39,7 @@ function connect(input: RemoteConnectionInput) {
         username: input.username,
         password: input.authType === '密码' ? input.password : undefined,
         privateKey: input.authType === '密钥' ? input.privateKey : undefined,
-        readyTimeout: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        readyTimeout: input.connectTimeoutMs ?? input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         tryKeyboard: input.authType === '密码',
       })
   })
@@ -56,8 +56,8 @@ function timeoutError(action: string, ms: number) {
 function withTimeout<T>(promise: Promise<T>, ms: number, action: string, onTimeout?: () => void) {
   return new Promise<T>((resolve, reject) => {
     const timer = windowlessTimeout(() => {
-      onTimeout?.()
       reject(timeoutError(action, ms))
+      onTimeout?.()
     }, ms)
     promise.then(
       (value) => {
@@ -127,44 +127,46 @@ export async function runSshCommand(input: RemoteConnectionInput, command: strin
     client = await connect(input)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    return { success: false, stdout: '', stderr: message, summary: `SSH 连接失败：${message}` }
+    return { success: false, stdout: '', stderr: message, summary: `SSH 连接失败：${message}`, failureKind: 'connection', outcomeUnknown: false }
   }
 
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  try {
-    return await withTimeout(new Promise<RemoteCommandResult>((resolve) => {
-      let stdout = ''
-      let stderr = ''
-      client.exec(command, { pty: false }, (error, stream) => {
-        if (error) {
-          client.end()
-          resolve({ success: false, stdout: '', stderr: error.message, summary: `SSH 命令启动失败：${error.message}` })
-          return
-        }
-
-        stream
-          .on('close', (code: number | undefined) => {
-            client.end()
-            const success = code === 0
-            resolve({
-              success,
-              stdout: truncate(stdout),
-              stderr: truncate(stderr),
-              summary: success ? 'SSH 命令执行成功' : `SSH 命令执行失败，退出码 ${code ?? 'unknown'}`,
-            })
-          })
-          .on('data', (data: Buffer) => {
-            stdout += data.toString('utf8')
-          })
-          .stderr.on('data', (data: Buffer) => {
-            stderr += data.toString('utf8')
-          })
+  return new Promise<RemoteCommandResult>((resolve) => {
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    const finish = (result: Omit<RemoteCommandResult, 'stdout' | 'stderr'>, error = '') => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve({ ...result, stdout: truncate(stdout), stderr: [truncate(stderr), error].filter(Boolean).join('\n') })
+      client.end()
+    }
+    const timer = setTimeout(() => {
+      finish({ success: false, timedOut: true, timeoutMs, failureKind: 'execution_timeout', outcomeUnknown: true,
+        summary: `SSH 命令等待超过 ${timeoutMs}ms，远端结果待确认` }, '已停止等待；断开连接不能保证远端进程结束。')
+      client.destroy()
+    }, timeoutMs)
+    client.once('error', (error) => finish({ success: false, failureKind: 'connection_lost', outcomeUnknown: true, summary: 'SSH 连接中断，远端结果待确认' }, error.message))
+    client.once('close', () => finish({ success: false, failureKind: 'connection_lost', outcomeUnknown: true, summary: 'SSH 连接关闭，远端结果待确认' }))
+    client.exec(command, { pty: false }, (error, stream) => {
+      if (settled) return
+      if (error) {
+        finish({ success: false, failureKind: 'execution_error', outcomeUnknown: true, summary: `SSH 命令启动失败：${error.message}` }, error.message)
+        return
+      }
+      stream.on('close', (code: number | undefined) => {
+        const unknown = typeof code !== 'number'
+        finish({ success: code === 0, failureKind: code === 0 ? undefined : unknown ? 'connection_lost' : 'execution_error', outcomeUnknown: unknown,
+          summary: code === 0 ? 'SSH 命令执行成功' : unknown ? 'SSH 未返回退出码，远端结果待确认' : `SSH 命令执行失败，退出码 ${code}` })
       })
-    }), timeoutMs, 'SSH 命令执行', () => client.end())
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    return { success: false, stdout: '', stderr: message, summary: `SSH 命令执行失败：${message}`, timedOut: message.includes('超时'), timeoutMs: message.includes('超时') ? timeoutMs : undefined }
-  }
+      stream.on('error', (error: Error) => finish({ success: false, failureKind: 'connection_lost', outcomeUnknown: true, summary: 'SSH 通道中断，远端结果待确认' }, error.message))
+      // Keep draining both pipes after the retained prefix fills, so a noisy
+      // process cannot block or grow API memory without bound.
+      stream.on('data', (chunk: Buffer) => { stdout = (stdout + chunk.toString('utf8')).slice(0, OUTPUT_LIMIT + 1) })
+      stream.stderr.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString('utf8')).slice(0, OUTPUT_LIMIT + 1) })
+    })
+  })
 }
 
 async function uploadSshFileByShell(input: RemoteConnectionInput, remotePath: string, content: Buffer, sftpError?: string): Promise<RemoteFileUploadResult> {
@@ -172,7 +174,7 @@ async function uploadSshFileByShell(input: RemoteConnectionInput, remotePath: st
   const encoded = content.toString('base64')
   const init = await runSshCommand(input, `rm -f ${shSingle(tempPath)} && : > ${shSingle(tempPath)}`)
   if (!init.success) {
-    return { success: false, stdout: init.stdout, stderr: [sftpError, init.stderr].filter(Boolean).join('\n'), summary: `文件上传失败：SFTP 不可用，Shell 初始化临时文件失败（${init.summary}）`, remotePath, bytes: content.length }
+    return { ...init, success: false, stdout: init.stdout, stderr: [sftpError, init.stderr].filter(Boolean).join('\n'), summary: `文件上传失败：SFTP 不可用，Shell 初始化临时文件失败（${init.summary}）`, remotePath, bytes: content.length }
   }
 
   for (let offset = 0; offset < encoded.length; offset += SHELL_UPLOAD_CHUNK_SIZE) {
@@ -180,14 +182,14 @@ async function uploadSshFileByShell(input: RemoteConnectionInput, remotePath: st
     const append = await runSshCommand(input, `printf '%s' ${shSingle(chunk)} >> ${shSingle(tempPath)}`)
     if (!append.success) {
       await runSshCommand(input, `rm -f ${shSingle(tempPath)}`)
-      return { success: false, stdout: append.stdout, stderr: [sftpError, append.stderr].filter(Boolean).join('\n'), summary: `文件上传失败：SFTP 不可用，Shell 写入分片失败（${append.summary}）`, remotePath, bytes: content.length }
+      return { ...append, success: false, stdout: append.stdout, stderr: [sftpError, append.stderr].filter(Boolean).join('\n'), summary: `文件上传失败：SFTP 不可用，Shell 写入分片失败（${append.summary}）`, remotePath, bytes: content.length }
     }
   }
 
   const commit = await runSshCommand(input, `base64 -d ${shSingle(tempPath)} > ${shSingle(remotePath)} && chmod 600 ${shSingle(remotePath)} && rm -f ${shSingle(tempPath)} && printf 'BYTES=%s\n' $(wc -c < ${shSingle(remotePath)})`)
   if (!commit.success) {
     await runSshCommand(input, `rm -f ${shSingle(tempPath)}`)
-    return { success: false, stdout: commit.stdout, stderr: [sftpError, commit.stderr].filter(Boolean).join('\n'), summary: `文件上传失败：SFTP 不可用，Shell 解码落盘失败（${commit.summary}）`, remotePath, bytes: content.length }
+    return { ...commit, success: false, stdout: commit.stdout, stderr: [sftpError, commit.stderr].filter(Boolean).join('\n'), summary: `文件上传失败：SFTP 不可用，Shell 解码落盘失败（${commit.summary}）`, remotePath, bytes: content.length }
   }
 
   return { success: true, stdout: commit.stdout, stderr: sftpError ? `SFTP 上传失败，已自动改用 Shell base64 上传：${sftpError}` : '', summary: '文件上传成功（Shell base64 兜底）', remotePath, bytes: content.length }
@@ -199,7 +201,7 @@ export async function downloadSshFile(input: RemoteConnectionInput, remotePath: 
     client = await connect(input)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    return { success: false, stdout: '', stderr: message, summary: `SSH 连接失败：${message}`, remotePath, bytes: 0 }
+    return { success: false, stdout: '', stderr: message, summary: `SSH 连接失败：${message}`, failureKind: 'connection', outcomeUnknown: false, remotePath, bytes: 0 }
   }
 
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS
@@ -220,7 +222,7 @@ export async function downloadSshFile(input: RemoteConnectionInput, remotePath: 
   } catch (error) {
     client.end()
     const message = error instanceof Error ? error.message : String(error)
-    return { success: false, stdout: '', stderr: message, summary: `文件下载失败：${message}`, remotePath, bytes: 0, timedOut: message.includes('超时'), timeoutMs: message.includes('超时') ? timeoutMs : undefined }
+    return { success: false, stdout: '', stderr: message, summary: `文件下载失败：${message}`, failureKind: message.includes('超时') ? 'file_timeout' : 'execution_error', outcomeUnknown: false, remotePath, bytes: 0, timedOut: message.includes('超时'), timeoutMs: message.includes('超时') ? timeoutMs : undefined }
   }
 }
 
@@ -230,7 +232,7 @@ export async function uploadSshFile(input: RemoteConnectionInput, remotePath: st
     client = await connect(input)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    return { success: false, stdout: '', stderr: message, summary: `SSH 连接失败：${message}`, remotePath, bytes: content.length }
+    return { success: false, stdout: '', stderr: message, summary: `SSH 连接失败：${message}`, failureKind: 'connection', outcomeUnknown: false, remotePath, bytes: content.length }
   }
 
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS
@@ -242,6 +244,10 @@ export async function uploadSshFile(input: RemoteConnectionInput, remotePath: st
   } catch (error) {
     client.end()
     const message = error instanceof Error ? error.message : String(error)
+    if (message.includes('超时')) {
+      return { success: false, stdout: '', stderr: message, summary: '文件上传超时，远端结果待确认', remotePath, bytes: content.length,
+        timedOut: true, timeoutMs, failureKind: 'file_timeout', outcomeUnknown: true }
+    }
     return uploadSshFileByShell(input, remotePath, content, message)
   }
 }

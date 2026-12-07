@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 const browser = await chromium.launch({ headless: true })
 const page = await browser.newPage()
+const baseUrl = process.env.OPS_TEST_BASE_URL || 'http://127.0.0.1:5173'
 let retryRequests = 0
 
 await page.addInitScript(() => {
@@ -65,7 +66,7 @@ const sourceJob = {
   ],
 }
 
-await page.route(/^http:\/\/127\.0\.0\.1:5173\/api\//, async (route) => {
+await page.route(`${baseUrl}/api/**`, async (route) => {
   const request = route.request()
   const pathname = new URL(request.url()).pathname
   if (pathname === '/api/batch-jobs' && request.method() === 'GET') {
@@ -97,7 +98,7 @@ await page.route(/^http:\/\/127\.0\.0\.1:5173\/api\//, async (route) => {
 })
 
 try {
-  await page.goto('http://127.0.0.1:5173/batch-jobs')
+  await page.goto(`${baseUrl}/batch-jobs`)
   const rerunButton = page.getByRole('button', { name: /重跑失败主机/ }).first()
   await rerunButton.waitFor()
 

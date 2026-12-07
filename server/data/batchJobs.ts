@@ -1,3 +1,4 @@
+import { agentResultTimeoutMs, batchTimeouts, type BatchTimeoutOptions } from '../utils/batchTimeouts'
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -20,7 +21,7 @@ type BatchAgentFileAction = 'upload_file' | 'compare_file' | 'download_file'
 export type BatchJobType = 'upload_file' | 'run_script' | 'compare_file' | 'download_file'
 type TargetMode = 'hosts' | 'group'
 
-export interface CreateBatchJobInput {
+export interface CreateBatchJobInput extends BatchTimeoutOptions {
   name: string
   type: BatchJobType
   targetMode?: TargetMode
@@ -46,7 +47,6 @@ const SOURCE_FILE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 const SOURCE_STAGING_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const SOURCE_ORPHAN_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const WINDOWS_BATCH_FILE_MIN_AGENT_VERSION = 'v2.10.18'
-const WINDOWS_BATCH_JOB_TIMEOUT_MS = 5 * 60 * 1000
 
 function id(prefix: string) {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
@@ -73,6 +73,7 @@ function toJob(row: BatchJobRow) {
     fileSize: row.fileSize ?? undefined,
     script: row.script ?? undefined,
     params: row.params ?? undefined,
+    ...batchTimeouts(params),
     fileMd5: typeof params.fileMd5 === 'string' ? params.fileMd5 : undefined,
     baselineMd5: typeof params.baselineMd5 === 'string' ? params.baselineMd5 : undefined,
     retryOfJobId: row.retryOfJobId ?? undefined,
@@ -89,6 +90,9 @@ function toJob(row: BatchJobRow) {
 }
 
 function toTarget(row: BatchJobTargetRow, artifacts: BatchJobArtifactRow[] = []) {
+  // Existing Agents report script timeouts through their summary rather than a
+  // dedicated flag. Interpret that established message without changing them.
+  const agentScriptTimedOut = row.status === 'failed' && /^Batch script timed out \(\d+s\)/.test(row.summary)
   return {
     id: row.id,
     jobId: row.jobId,
@@ -98,6 +102,8 @@ function toTarget(row: BatchJobTargetRow, artifacts: BatchJobArtifactRow[] = [])
     status: row.status,
     remotePath: row.remotePath ?? undefined,
     exitCode: row.exitCode ?? undefined,
+    failureKind: row.failureKind ?? (agentScriptTimedOut ? 'execution_timeout' : undefined),
+    outcomeUnknown: row.outcomeUnknown || agentScriptTimedOut,
     stdout: row.stdout,
     stderr: row.stderr,
     summary: row.summary,
@@ -202,14 +208,14 @@ async function verifyLinuxMd5(connection: RemoteConnectionInput, remotePath: str
   const result = await runSshCommand(connection, `if command -v md5sum >/dev/null 2>&1; then md5sum ${shSingle(remotePath)} | awk '{print $1}'; else openssl md5 -r ${shSingle(remotePath)} | awk '{print $1}'; fi`)
   const actualMd5 = result.stdout.trim().split(/\s+/)[0]?.toLowerCase()
   const success = result.success && actualMd5 === expectedMd5
-  return { success, actualMd5, stdout: result.stdout, stderr: result.stderr, summary: success ? `MD5 校验通过：${actualMd5}` : `MD5 校验失败：期望 ${expectedMd5}，实际 ${actualMd5 || '获取失败'}` }
+  return { ...result, success, actualMd5, stdout: result.stdout, stderr: result.stderr, summary: success ? `MD5 校验通过：${actualMd5}` : `MD5 校验失败：期望 ${expectedMd5}，实际 ${actualMd5 || '获取失败'}` }
 }
 
 async function verifyWindowsMd5(connection: RemoteConnectionInput, remotePath: string, expectedMd5: string) {
   const result = await runWinrmCommand(connection, `(Get-FileHash -LiteralPath ${psDouble(remotePath)} -Algorithm MD5).Hash.ToLowerInvariant()`)
   const actualMd5 = result.stdout.trim().split(/\s+/)[0]?.toLowerCase()
   const success = result.success && actualMd5 === expectedMd5
-  return { success, actualMd5, stdout: result.stdout, stderr: result.stderr, summary: success ? `MD5 校验通过：${actualMd5}` : `MD5 校验失败：期望 ${expectedMd5}，实际 ${actualMd5 || '获取失败'}` }
+  return { ...result, success, actualMd5, stdout: result.stdout, stderr: result.stderr, summary: success ? `MD5 校验通过：${actualMd5}` : `MD5 校验失败：期望 ${expectedMd5}，实际 ${actualMd5 || '获取失败'}` }
 }
 
 function isWindowsAgentReady(host: BatchTargetHost) {
@@ -224,7 +230,8 @@ function md5OfStdout(stdout: string) {
   return stdout.match(/MD5=([a-f0-9]{32})/i)?.[1]?.toLowerCase()
 }
 
-function connectionFor(host: BatchTargetHost): RemoteConnectionInput {
+function connectionFor(host: BatchTargetHost, input: BatchTimeoutOptions = {}): RemoteConnectionInput {
+  const timeouts = batchTimeouts(input)
   if (host.os === 'Linux' && !host.pullCredential?.enabled) {
     return {
       host: host.ip,
@@ -233,7 +240,8 @@ function connectionFor(host: BatchTargetHost): RemoteConnectionInput {
       authType: '密钥',
       privateKey: getLinuxSshPrivateKey(),
       os: host.os as RemoteConnectionInput['os'],
-      timeoutMs: 15000,
+      connectTimeoutMs: timeouts.connectTimeoutSeconds * 1000,
+      timeoutMs: timeouts.fileTimeoutSeconds * 1000,
     }
   }
   if (!host.pullCredential?.enabled) throw new Error(`Windows 主机未保存 WinRM Pull 凭据，无法通过批处理远程执行：${host.ip}`)
@@ -246,7 +254,8 @@ function connectionFor(host: BatchTargetHost): RemoteConnectionInput {
     password: host.pullCredential.authType === '密码' ? secret : undefined,
     privateKey: host.pullCredential.authType === '密钥' ? secret : undefined,
     os: host.os as RemoteConnectionInput['os'],
-    timeoutMs: 15000,
+    connectTimeoutMs: timeouts.connectTimeoutSeconds * 1000,
+    timeoutMs: timeouts.fileTimeoutSeconds * 1000,
   }
 }
 
@@ -272,6 +281,9 @@ async function loadTargetHosts(hostIds: string[], input: CreateBatchJobInput) {
       const targetHost = host as BatchTargetHost
       if (input.type === 'run_script') {
         if (!isWindowsAgentReady(targetHost)) throw new Error(`Windows 主机 Agent 未在线或未正常，无法通过 Agent 执行批处理：${host.ip}`)
+        if (batchTimeouts(input).executionTimeoutSeconds > 120) {
+          throw new Error(`当前 Windows Agent 的脚本执行时限最多为 120 秒：${host.ip}`)
+        }
         return targetHost
       }
       if (!isWindowsAgentFileReady(targetHost)) throw new Error(`Windows 文件类批处理需要 Agent ${WINDOWS_BATCH_FILE_MIN_AGENT_VERSION}+ 且在线正常，请先批量更新 Agent：${host.ip}`)
@@ -292,45 +304,47 @@ async function executeUpload(targetId: string, host: BatchTargetHost, input: Cre
   if (clientMd5 && clientMd5 !== expectedMd5) throw new Error(`上传文件 MD5 与服务端计算不一致：客户端 ${clientMd5}，服务端 ${expectedMd5}`)
 
   const remotePath = host.os === 'Windows' ? `${targetDirectory}\\${fileName}` : `${targetDirectory}/${fileName}`
-  const connection = connectionFor(host)
+  const connection = connectionFor(host, input)
   if (host.os === 'Windows') {
     const mkdir = await runWinrmCommand(connection, `New-Item -ItemType Directory -Force -Path ${psDouble(targetDirectory)} | Out-Null`)
     if (!mkdir.success) {
-      await finishTarget(targetId, false, mkdir.summary, '', mkdir.stderr, remotePath)
+      await finishTarget(targetId, false, mkdir.summary, '', mkdir.stderr, remotePath, mkdir)
       return false
     }
     const upload = await uploadWinrmFile(connection, remotePath, content)
     if (!upload.success) {
-      await finishTarget(targetId, false, upload.summary, upload.stdout, upload.stderr, remotePath)
+      await finishTarget(targetId, false, upload.summary, upload.stdout, upload.stderr, remotePath, upload)
       return false
     }
     const verify = await verifyWindowsMd5(connection, remotePath, expectedMd5)
-    await finishTarget(targetId, verify.success, verify.summary, [upload.stdout, verify.stdout, `EXPECTED_MD5=${expectedMd5}`, verify.actualMd5 ? `REMOTE_MD5=${verify.actualMd5}` : ''].filter(Boolean).join('\n'), [upload.stderr, verify.stderr].filter(Boolean).join('\n'), remotePath)
+    await finishTarget(targetId, verify.success, verify.summary, [upload.stdout, verify.stdout, `EXPECTED_MD5=${expectedMd5}`, verify.actualMd5 ? `REMOTE_MD5=${verify.actualMd5}` : ''].filter(Boolean).join('\n'), [upload.stderr, verify.stderr].filter(Boolean).join('\n'), remotePath, verify)
     return verify.success
   }
 
   const mkdir = await runSshCommand(connection, `mkdir -p ${shSingle(targetDirectory)}`)
   if (!mkdir.success) {
-    await finishTarget(targetId, false, mkdir.summary, '', mkdir.stderr, remotePath)
+    await finishTarget(targetId, false, mkdir.summary, '', mkdir.stderr, remotePath, mkdir)
     return false
   }
 
   const upload = await uploadSshFile(connection, remotePath, content)
   if (!upload.success) {
-    await finishTarget(targetId, false, upload.summary, upload.stdout, upload.stderr, remotePath)
+    await finishTarget(targetId, false, upload.summary, upload.stdout, upload.stderr, remotePath, upload)
     return false
   }
   const verify = await verifyLinuxMd5(connection, remotePath, expectedMd5)
-  await finishTarget(targetId, verify.success, verify.summary, [upload.stdout, verify.stdout, `EXPECTED_MD5=${expectedMd5}`, verify.actualMd5 ? `REMOTE_MD5=${verify.actualMd5}` : ''].filter(Boolean).join('\n'), [upload.stderr, verify.stderr].filter(Boolean).join('\n'), remotePath)
+  await finishTarget(targetId, verify.success, verify.summary, [upload.stdout, verify.stdout, `EXPECTED_MD5=${expectedMd5}`, verify.actualMd5 ? `REMOTE_MD5=${verify.actualMd5}` : ''].filter(Boolean).join('\n'), [upload.stderr, verify.stderr].filter(Boolean).join('\n'), remotePath, verify)
   return verify.success
 }
 
 function exitCodeOf(result: RemoteCommandResult) {
   if (result.success) return 0
+  if (result.timedOut) return 124
+  if (result.outcomeUnknown) return 125
   return Number(result.summary.match(/退出码 (\d+)/)?.[1] ?? 1)
 }
 
-async function executeWindowsAgentScript(jobId: string, targetId: string, host: BatchTargetHost, script: string): Promise<'queued'> {
+async function executeWindowsAgentScript(jobId: string, targetId: string, host: BatchTargetHost, script: string, input: BatchTimeoutOptions): Promise<'queued'> {
   if (!isWindowsAgentReady(host)) throw new Error(`Windows Agent 未在线或未正常：${host.ip}`)
   const agentJobId = id('agent-job')
   await prisma.hostAgentJob.create({
@@ -346,7 +360,7 @@ async function executeWindowsAgentScript(jobId: string, targetId: string, host: 
         batchJobId: jobId,
         batchTargetId: targetId,
         scriptBase64: Buffer.from(script, 'utf8').toString('base64'),
-        timeoutSeconds: 120,
+        timeoutSeconds: batchTimeouts(input).executionTimeoutSeconds,
       }),
     },
   })
@@ -393,6 +407,7 @@ async function executeWindowsAgentFileJob(jobId: string, targetId: string, host:
         fileContentBase64: content !== undefined ? content.toString('base64') : undefined,
         expectedMd5,
         maxFileSize: action === 'compare_file' || action === 'download_file' ? maxFileSize(input.maxFileSize) : undefined,
+        timeoutSeconds: batchTimeouts(input).fileTimeoutSeconds,
         persistArtifact: action === 'download_file',
       }),
     },
@@ -418,18 +433,24 @@ async function executeScript(jobId: string, targetId: string, host: BatchTargetH
 
   let result: RemoteCommandResult
   if (host.os === 'Windows') {
-    return executeWindowsAgentScript(jobId, targetId, host, script)
+    return executeWindowsAgentScript(jobId, targetId, host, script, input)
   }
-  const connection = connectionFor(host)
+  const connection = connectionFor(host, input)
+  const executionSeconds = batchTimeouts(input).executionTimeoutSeconds
+  connection.timeoutMs = (executionSeconds + 10) * 1000
   const payload = Buffer.from(script, 'utf8').toString('base64')
-  const command = `tmp=$(mktemp /tmp/ops-batch.XXXXXX.sh) && printf '%s' ${shSingle(payload)} | base64 -d > "$tmp" && chmod 700 "$tmp" && /bin/bash "$tmp"; code=$?; rm -f "$tmp"; exit $code`
+  const command = `command -v timeout >/dev/null 2>&1 || { echo "缺少 timeout 命令，脚本未执行" >&2; exit 127; }; tmp=$(mktemp /tmp/ops-batch.XXXXXX.sh) && printf '%s' ${shSingle(payload)} | base64 -d > "$tmp" && chmod 700 "$tmp" && timeout --signal=TERM --kill-after=5s ${executionSeconds}s /bin/bash "$tmp"; code=$?; rm -f "$tmp"; exit $code`
   result = await runSshCommand(connection, command)
-  await prisma.batchJobTarget.update({ where: { id: targetId }, data: { status: result.success ? 'success' : 'failed', exitCode: exitCodeOf(result), stdout: result.stdout, stderr: result.stderr, summary: result.summary, completedAt: new Date() } })
+  if (!result.success && /退出码 (124|137)$/.test(result.summary)) {
+    result = { ...result, timedOut: true, failureKind: 'execution_timeout', outcomeUnknown: true,
+      summary: `脚本执行超过 ${executionSeconds} 秒，已请求终止；远端结果待确认` }
+  }
+  await prisma.batchJobTarget.update({ where: { id: targetId }, data: { status: result.success ? 'success' : 'failed', exitCode: exitCodeOf(result), failureKind: result.failureKind, outcomeUnknown: result.outcomeUnknown ?? false, stdout: result.stdout, stderr: result.stderr, summary: result.summary, completedAt: new Date() } })
   return result.success
 }
 
-async function downloadRemoteFile(host: BatchTargetHost, remotePath: string, limit: number) {
-  const connection = connectionFor(host)
+async function downloadRemoteFile(host: BatchTargetHost, remotePath: string, limit: number, input: BatchTimeoutOptions) {
+  const connection = connectionFor(host, input)
   return host.os === 'Windows' ? downloadWinrmFile(connection, remotePath, limit) : downloadSshFile(connection, remotePath, limit)
 }
 
@@ -502,9 +523,9 @@ interface FileReadResult {
 async function executeFileRead(jobId: string, targetId: string, host: BatchTargetHost, input: CreateBatchJobInput, persistArtifact: boolean): Promise<FileReadResult> {
   const fileName = safeFileName(input.fileName || '')
   const remotePath = remotePathFor(host, input.targetDirectory, fileName)
-  const result = await downloadRemoteFile(host, remotePath, maxFileSize(input.maxFileSize))
+  const result = await downloadRemoteFile(host, remotePath, maxFileSize(input.maxFileSize), input)
   if (!result.success || !result.content) {
-    await finishTarget(targetId, false, result.summary, result.stdout, result.stderr, remotePath)
+    await finishTarget(targetId, false, result.summary, result.stdout, result.stderr, remotePath, result)
     return { success: false, targetId, remotePath }
   }
 
@@ -520,8 +541,8 @@ async function executeFileRead(jobId: string, targetId: string, host: BatchTarge
   return { success: true, targetId, remotePath, bytes: result.bytes, md5, preview, artifactId }
 }
 
-async function finishTarget(targetId: string, success: boolean, summary: string, stdout: string, stderr: string, remotePath?: string) {
-  await prisma.batchJobTarget.update({ where: { id: targetId }, data: { status: success ? 'success' : 'failed', remotePath, stdout, stderr, summary, completedAt: new Date() } })
+async function finishTarget(targetId: string, success: boolean, summary: string, stdout: string, stderr: string, remotePath?: string, result?: Partial<RemoteCommandResult>) {
+  await prisma.batchJobTarget.update({ where: { id: targetId }, data: { status: success ? 'success' : 'failed', failureKind: result?.failureKind, outcomeUnknown: result?.outcomeUnknown ?? false, exitCode: result?.timedOut ? 124 : undefined, remotePath, stdout, stderr, summary, completedAt: new Date() } })
 }
 
 export async function refreshGenericBatchJobStatus(jobId: string) {
@@ -650,41 +671,44 @@ export async function completeWindowsBatchFileAgentResult(agentJobId: string, ho
 }
 
 export async function recoverStaleWindowsBatchJobs(batchJobId?: string, now = new Date()) {
-  const cutoff = new Date(now.getTime() - WINDOWS_BATCH_JOB_TIMEOUT_MS)
   const agentJobs = await prisma.hostAgentJob.findMany({
     where: {
       type: { in: ['batch_run_script', 'batch_file_operation'] },
       status: { in: ['pending', 'running'] },
-      updatedAt: { lt: cutoff },
-      operator: { startsWith: 'batch:' },
+      updatedAt: { lte: new Date(now.getTime() - 300_000) },
+      operator: batchJobId ? `batch:${batchJobId}` : { startsWith: 'batch:' },
     },
   })
   const affectedJobIds = new Set<string>()
   for (const agentJob of agentJobs) {
     const payload = parseAgentJobBatchPayload(agentJob.stdout)
-    if (!payload.batchJobId || !payload.batchTargetId || (batchJobId && payload.batchJobId !== batchJobId)) continue
-    await prisma.$transaction([
-      prisma.hostAgentJob.updateMany({
-        where: { id: agentJob.id, status: { in: ['pending', 'running'] } },
-        data: {
-          status: 'failed',
-          summary: 'Windows Agent 批处理超过 5 分钟未回传结果',
-          stderr: 'Windows Agent batch job timed out after 5 minutes without a result callback.',
-          completedAt: now,
-        },
-      }),
-      prisma.batchJobTarget.updateMany({
+    if (!payload.batchJobId || !payload.batchTargetId) continue
+    const timeoutMs = agentResultTimeoutMs(agentJob.status, payload.timeoutSeconds)
+    if (now.getTime() - agentJob.updatedAt.getTime() < timeoutMs) continue
+    const queued = agentJob.status === 'pending'
+    const summary = queued ? 'Agent 超过 5 分钟未领取任务，未下发执行' : `Agent 超过 ${timeoutMs / 1000} 秒未回传结果，远端结果待确认`
+    const changed = await prisma.$transaction(async (tx) => {
+      // Compare the exact snapshot: a claim, callback or another watchdog wins
+      // over this stale observation. Only its winner may transition the target.
+      const claimed = await tx.hostAgentJob.updateMany({
+        where: { id: agentJob.id, status: agentJob.status, updatedAt: agentJob.updatedAt },
+        data: { status: 'failed', summary, stderr: summary, completedAt: now },
+      })
+      if (claimed.count === 0) return false
+      await tx.batchJobTarget.updateMany({
         where: { id: payload.batchTargetId, hostId: agentJob.hostId, status: 'running' },
         data: {
-          status: 'failed',
-          exitCode: 124,
-          summary: 'Windows Agent 批处理超过 5 分钟未回传结果',
-          stderr: '请先将目标主机 Agent 升级到当前版本；若已是当前版本，请检查计划任务和 Agent 子进程执行。',
+          status: 'failed', exitCode: 124,
+          failureKind: queued ? 'queue_timeout' : 'callback_timeout',
+          outcomeUnknown: !queued,
+          summary,
+          stderr: queued ? '请检查 Agent 在线状态和任务轮询。' : '回传超时不代表远端操作停止，请核验目标状态后再重跑。',
           completedAt: now,
         },
-      }),
-    ])
-    affectedJobIds.add(payload.batchJobId)
+      })
+      return true
+    })
+    if (changed) affectedJobIds.add(payload.batchJobId)
   }
   for (const id of affectedJobIds) {
     const job = await prisma.batchJob.findUnique({ where: { id }, select: { type: true } })
@@ -698,6 +722,7 @@ function parseAgentJobBatchPayload(stdout: string) {
   try {
     const payload = JSON.parse(stdout || '{}') as Record<string, unknown>
     return {
+      timeoutSeconds: typeof payload.timeoutSeconds === 'number' ? payload.timeoutSeconds : undefined,
       batchJobId: typeof payload.batchJobId === 'string' ? payload.batchJobId : undefined,
       batchTargetId: typeof payload.batchTargetId === 'string' ? payload.batchTargetId : undefined,
     }
@@ -707,13 +732,11 @@ function parseAgentJobBatchPayload(stdout: string) {
 }
 
 export async function listBatchJobs() {
-  await recoverStaleWindowsBatchJobs()
   const jobs = await prisma.batchJob.findMany({ include: { targets: { orderBy: { startedAt: 'asc' } }, artifacts: true }, orderBy: { startedAt: 'desc' }, take: 100 })
   return jobs.map(toJob)
 }
 
 export async function getBatchJob(id: string) {
-  await recoverStaleWindowsBatchJobs(id)
   const job = await prisma.batchJob.findUnique({ where: { id }, include: { targets: { orderBy: { startedAt: 'asc' } }, artifacts: true } })
   return job ? toJob(job) : undefined
 }
@@ -852,6 +875,7 @@ async function prepareBatchJob(input: CreateBatchJobInput, operator: string, hos
 async function createPreparedBatchJob(prepared: PreparedBatchJob) {
   const { input, operator, jobId, hostIds, hostGroup, targetMode, hosts, uploadContent, fileMd5, sourceFilePath } = prepared
   const params = {
+    ...batchTimeouts(input),
     targetMode,
     targetOs: input.targetOs,
     hostIds,
@@ -899,6 +923,8 @@ function startPreparedBatchJob(prepared: PreparedBatchJob, job: Awaited<ReturnTy
         data: {
           status: 'failed',
           exitCode: 125,
+          failureKind: 'interrupted',
+          outcomeUnknown: true,
           completedAt: now,
           summary: `批处理执行异常：${message}`,
           stderr: '任务执行状态未知，请确认目标主机状态后再重跑失败主机。',
@@ -975,6 +1001,7 @@ export async function rerunFailedBatchJob(jobId: string, operator: string) {
     script: source.script ?? undefined,
     baselineMd5: typeof params.baselineMd5 === 'string' ? params.baselineMd5 : undefined,
     retryOfJobId: source.id,
+    ...batchTimeouts(params),
   }
   const prepared = await prepareBatchJob(input, operator, failedHostIds)
   try {
@@ -1016,6 +1043,8 @@ export async function recoverBatchJobsOnStartup(now = new Date()) {
         data: {
           status: 'failed',
           exitCode: 125,
+          failureKind: 'interrupted',
+          outcomeUnknown: true,
           summary: 'API 服务重启导致执行中断，远端执行结果未知',
           stderr: '任务不会自动重放；请确认目标主机状态后手工重跑失败主机。',
           completedAt: now,
