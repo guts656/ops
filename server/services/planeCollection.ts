@@ -32,6 +32,12 @@ const progress = { running: false, phase: 'idle', scanned: 0, total: 0, matched:
 let syncTask: Promise<void> | null = null
 let nextPlaneRequestAt = 0
 let planeCooldownUntil = 0
+let schedulerStarted = false
+let nextScheduledAt: Date | null = null
+let lastStartedAt: string | null = null
+let lastFinishedAt: string | null = null
+let schedulerError: string | null = null
+let hasLocalResult = false
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -97,12 +103,20 @@ export async function getPlaneCollectionStatus() {
   return {
     ...progress,
     lastSuccessAt: progress.lastSuccessAt || (typeof saved.lastSuccessAt === 'string' ? saved.lastSuccessAt : null),
-    lastError: progress.running ? null : progress.lastError || (typeof saved.lastError === 'string' ? saved.lastError : null),
+    lastError: progress.running ? null : hasLocalResult ? progress.lastError : (typeof saved.lastError === 'string' ? saved.lastError : null),
+    lastStartedAt: lastStartedAt || (typeof saved.lastStartedAt === 'string' ? saved.lastStartedAt : null),
+    lastFinishedAt: lastFinishedAt || (typeof saved.lastFinishedAt === 'string' ? saved.lastFinishedAt : null),
+    schedulerStarted,
+    nextScheduledAt: nextScheduledAt?.toISOString() ?? null,
+    schedulerError,
   }
 }
 
 async function persistStatus() {
-  const value = { lastSuccessAt: progress.lastSuccessAt, lastError: progress.lastError }
+  // A failed first run after restart must not erase the previous successful sync time.
+  const previous = !progress.lastSuccessAt ? await prisma.appSetting.findUnique({ where: { key: STATUS_KEY } }) : null
+  const saved = previous?.value && typeof previous.value === 'object' && !Array.isArray(previous.value) ? previous.value as Record<string, unknown> : {}
+  const value = { lastSuccessAt: progress.lastSuccessAt || (typeof saved.lastSuccessAt === 'string' ? saved.lastSuccessAt : null), lastError: progress.lastError, lastStartedAt, lastFinishedAt }
   await prisma.appSetting.upsert({ where: { key: STATUS_KEY }, create: { key: STATUS_KEY, value }, update: { value } })
 }
 
@@ -293,12 +307,16 @@ async function runSync() {
 
 export function triggerPlaneCollectionSync() {
   if (syncTask) return false
+  lastStartedAt = new Date().toISOString()
   Object.assign(progress, { running: true, phase: 'starting', scanned: 0, total: 0, matched: 0, lastError: null })
   syncTask = runSync().catch(async (error) => {
     progress.lastError = error instanceof Error ? error.message : String(error)
     console.error('Plane collection sync failed:', error)
     await persistStatus().catch((persistError) => console.error('Plane collection status save failed:', persistError))
-  }).finally(() => {
+  }).finally(async () => {
+    lastFinishedAt = new Date().toISOString()
+    hasLocalResult = true
+    await persistStatus().catch((error) => console.error('Plane completion status save failed:', error))
     progress.running = false
     progress.phase = 'idle'
     syncTask = null
@@ -347,17 +365,22 @@ export async function listPlaneCollectionItems() {
 }
 
 export function startPlaneCollectionScheduler() {
+  if (schedulerStarted) return
+  schedulerStarted = true
   const tick = async () => {
     try {
       const rule = await getPlaneCollectionRule()
+      schedulerError = null
       if (!rule.memberIds.length) return
       triggerPlaneCollectionSync()
     } catch (error) {
+      schedulerError = error instanceof Error ? error.message : String(error)
       console.error('Plane collection scheduler failed:', error)
     }
   }
   const scheduleNext = (after: Date) => {
     const next = nextPlaneCollectionSyncAt(after)
+    nextScheduledAt = next
     setTimeout(() => {
       void tick()
       scheduleNext(new Date(Math.max(Date.now(), next.getTime())))

@@ -1,4 +1,17 @@
 export type PlatformTaskHealth = 'healthy' | 'running' | 'failed' | 'stale' | 'starting' | 'disabled'
+export interface OperationsFollowups {
+  generatedAt: string
+  inspection: null | {
+    scheduler: PlatformTaskSnapshot | null
+    overdueMinutes: number
+    templates: Array<{ id: string; name: string; enabled: boolean; scheduleEnabled: boolean; dailyTime: string; state: string; nextRunAt: string | null; lastScheduledAt: string | null; latestRun: null | { id: string; status: string; summary: string; startedAt: string; completedAt: string | null } }>
+  }
+  plane: null | { enabled: boolean; memberCount: number; state: string; running: boolean; phase: string; scanned: number; total: number; matched: number; lastSuccessAt: string | null; lastError: string | null; lastStartedAt: string | null; lastFinishedAt: string | null; schedulerStarted: boolean; schedulerError: string | null; nextScheduledAt: string | null; schedule: string }
+  batch: null | { approvalOverdueHours: number; previewLimit: number; pendingCount: number; unknownCount: number;
+    pending: Array<{ id: string; name: string; operator: string; createdAt: string; summary: string }>;
+    unknown: Array<{ id: string; jobId: string; name: string; operator: string; hostname: string; hostIp: string; failureKind: string | null; rollbackStatus: string | null; summary: string; updatedAt: string }>;
+  }
+}
 export type AgentGovernanceStatus = 'current' | 'updateable' | 'updating' | 'offline' | 'manual' | 'unmanaged'
 
 export interface PlatformTaskSnapshot {

@@ -1,5 +1,10 @@
 import type { AgentFleetItem, AgentFleetSummary, NotificationDeliveryItem, PageResult, PlatformOperationsOverview } from '../types/platformOperations'
 import { http } from './http'
+import type { OperationsFollowups } from '../types/platformOperations'
+
+export async function getOperationsFollowups() {
+  return (await http.get<{ data: OperationsFollowups }>('/platform-operations/followups')).data.data
+}
 
 export async function getPlatformOperationsOverview() {
   const response = await http.get<{ data: PlatformOperationsOverview }>('/platform-operations/overview')

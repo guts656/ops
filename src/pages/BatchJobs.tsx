@@ -3,6 +3,8 @@ import { Alert, Button, Card, Col, Flex, Form, Input, InputNumber, Modal, Popcon
 import type { ColumnsType } from 'antd/es/table'
 import type { UploadFile } from 'antd/es/upload/interface'
 import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { getBatchJob } from '../api/batchJobs'
 import PermissionGate from '../components/auth/PermissionGate'
 import { approveBatchJob, createBatchJob, downloadBatchArtifact, listBatchJobs, rejectBatchJob, rerunFailedBatchJob, rollbackBatchJob } from '../api/batchJobs'
 import { resolvePlaneChange } from '../api/externalChanges'
@@ -119,6 +121,16 @@ export default function BatchJobs() {
   const [rerunningJobId, setRerunningJobId] = useState<string>()
   const [modalOpen, setModalOpen] = useState(false)
   const [selectedJob, setSelectedJob] = useState<BatchJob>()
+  const [searchParams] = useSearchParams()
+  const linkedJobId = searchParams.get('jobId')
+  useEffect(() => {
+    if (!linkedJobId) return
+    let active = true
+    void getBatchJob(linkedJobId).then((job) => { if (active) setSelectedJob(job) }).catch((error) => {
+      if (active) message.error(getErrorMessage(error, '无法打开关联批处理任务'))
+    })
+    return () => { active = false }
+  }, [linkedJobId])
   const [changeLookupLoading, setChangeLookupLoading] = useState(false)
   const [changePreview, setChangePreview] = useState<BatchJob['externalChange']>()
   const [changeLookupError, setChangeLookupError] = useState('')

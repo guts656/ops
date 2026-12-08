@@ -8,6 +8,10 @@ import PermissionGate from '../components/auth/PermissionGate'
 import { PERMISSIONS } from '../config/permissions'
 import type { AgentFleetItem, AgentGovernanceStatus, NotificationDeliveryItem, PlatformOperationsOverview, PlatformTaskSnapshot } from '../types/platformOperations'
 import { formatShanghaiTime } from '../utils/time'
+import { getOperationsFollowups } from '../api/platformOperations'
+import type { OperationsFollowups as Followups } from '../types/platformOperations'
+import { OperationsFollowups } from '../components/OperationsFollowups'
+import { getErrorMessage } from '../api/http'
 
 const taskHealthMeta = {
   healthy: { label: '正常', color: 'green' },
@@ -49,6 +53,12 @@ function duration(seconds: number) {
 }
 
 export default function PlatformOperations() {
+  const [followups, setFollowups] = useState<Followups>()
+  const [followupsError, setFollowupsError] = useState<string>()
+  const loadFollowups = async () => {
+    try { setFollowups(await getOperationsFollowups()); setFollowupsError(undefined) }
+    catch (error) { setFollowupsError(getErrorMessage(error, '加载运行跟踪失败')) }
+  }
   const [overview, setOverview] = useState<PlatformOperationsOverview>()
   const [overviewLoading, setOverviewLoading] = useState(false)
   const [deliveries, setDeliveries] = useState<NotificationDeliveryItem[]>([])
@@ -95,12 +105,12 @@ export default function PlatformOperations() {
   }
 
   useEffect(() => {
-    void Promise.all([loadOverview(), loadDeliveries(), loadFleet()])
-    const timer = window.setInterval(() => void loadOverview(), 30_000)
+    void Promise.all([loadOverview(), loadDeliveries(), loadFleet(), loadFollowups()]).catch((error) => message.error(getErrorMessage(error, '加载运行中心失败')))
+    const timer = window.setInterval(() => void Promise.all([loadOverview(), loadFollowups()]).catch((error) => message.error(getErrorMessage(error, '刷新运行中心失败'))), 30_000)
     return () => window.clearInterval(timer)
   }, [])
 
-  const refreshAll = async () => Promise.all([loadOverview(), loadDeliveries(), loadFleet()])
+  const refreshAll = async () => Promise.all([loadOverview(), loadDeliveries(), loadFleet(), loadFollowups()]).catch((error) => message.error(getErrorMessage(error, '刷新运行中心失败')))
 
   const submitAgentUpdates = async (hostIds: string[]) => {
     setUpdating(true)
@@ -166,9 +176,13 @@ export default function PlatformOperations() {
     </Form>
   )
 
+  const followupsWarning = Boolean(followupsError || followups?.batch?.unknownCount || followups?.batch?.pendingCount
+    || (followups?.plane && ['failed', 'stopped'].includes(followups.plane.state))
+    || followups?.inspection?.templates.some((item) => ['overdue', 'unscheduled'].includes(item.state))
+    || (followups?.inspection && !followups.inspection.scheduler))
   const overviewContent = overview ? (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      {overview.status === 'warning' ? <Alert showIcon type="warning" message="平台存在需要关注的运行项" description="请查看失败投递或后台任务的最近错误。" /> : <Alert showIcon type="success" message="平台核心链路运行正常" description={`状态生成于 ${formatShanghaiTime(overview.generatedAt)}`} />}
+      {overview.status === 'warning' || followupsWarning ? <Alert showIcon type="warning" message="平台存在需要关注的运行项" description="请查看失败投递、调度与同步状态、批处理异常待办。" /> : <Alert showIcon type={followups ? 'success' : 'info'} message={followups ? '当前可见运行项未发现异常' : '运行跟踪加载中'} description={`状态生成于 ${formatShanghaiTime(overview.generatedAt)}`} />}
       <Row gutter={[16, 16]}>
         <Col xs={24} md={6}><Card><Statistic title="API 运行时间" value={duration(overview.api.uptimeSeconds)} prefix={<CheckCircleOutlined />} /><Typography.Text type="secondary">内存 {bytes(overview.api.rssBytes)} · {overview.api.nodeVersion}</Typography.Text></Card></Col>
         <Col xs={24} md={6}><Card><Statistic title="数据库延迟" value={overview.database.latencyMs} suffix="ms" prefix={<DatabaseOutlined />} valueStyle={{ color: overview.database.latencyMs > 300 ? '#fa8c16' : '#3f8600' }} /></Card></Col>
@@ -176,6 +190,7 @@ export default function PlatformOperations() {
         <Col xs={24} md={6}><Card><Statistic title="通知成功率" value={overview.notifications.success + overview.notifications.failed ? Math.round(overview.notifications.success / (overview.notifications.success + overview.notifications.failed) * 100) : 100} suffix="%" prefix={<SendOutlined />} /><Typography.Text type={overview.notifications.failed ? 'danger' : 'secondary'}>24 小时失败 {overview.notifications.failed}</Typography.Text></Card></Col>
       </Row>
       <Card title="后台任务运行状态" extra={<Typography.Text type="secondary">每 30 秒刷新页面概览</Typography.Text>}><Table rowKey="key" columns={taskColumns} dataSource={overview.schedulers.tasks} pagination={false} scroll={{ x: 1100 }} size="middle" /></Card>
+      <OperationsFollowups data={followups} error={followupsError} onRetry={() => void loadFollowups()} />
     </Space>
   ) : null
 

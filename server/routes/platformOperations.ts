@@ -4,6 +4,8 @@ import { PERMISSIONS } from '../config/permissions.ts'
 import { getAgentFleet, getPlatformOperationsOverview, listNotificationDeliveries } from '../data/platformOperations.ts'
 import { authenticate } from '../middleware/authenticate.ts'
 import { requirePermission } from '../middleware/requirePermission.ts'
+import { getOperationsFollowups } from '../data/operationsFollowups'
+import type { AuthRequest } from '../types/auth'
 
 const pageSchema = {
   page: z.coerce.number().int().min(1).optional(),
@@ -29,6 +31,13 @@ const agentQuerySchema = z.object({
 
 const router = Router()
 router.use(authenticate)
+
+router.get('/followups', requirePermission(PERMISSIONS.SETTINGS_VIEW), async (req: AuthRequest, res, next) => {
+  try {
+    const permissions = req.user!.permissions
+    res.json({ data: await getOperationsFollowups({ inspection: permissions.includes(PERMISSIONS.INSPECTION_VIEW), batch: permissions.includes(PERMISSIONS.BATCH_VIEW) }) })
+  } catch (error) { next(error) }
+})
 
 router.get('/overview', requirePermission(PERMISSIONS.SETTINGS_VIEW), async (_req, res, next) => {
   try {

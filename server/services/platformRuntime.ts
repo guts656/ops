@@ -47,10 +47,10 @@ export function registerPlatformTask(input: PlatformTaskRegistration) {
   })
 }
 
-export async function trackPlatformTaskRun<T>(key: string, operation: () => Promise<T>) {
+export async function trackPlatformTaskRun<T>(key: string, operation: () => Promise<T>, options: { distributed?: boolean } = {}) {
   const task = tasks.get(key)
   if (!task) throw new Error(`Platform task is not registered: ${key}`)
-  return runDistributedJob(key, async () => {
+  const execute = async () => {
   const startedAt = new Date()
   task.running = true
   task.lastStartedAt = startedAt
@@ -70,7 +70,8 @@ export async function trackPlatformTaskRun<T>(key: string, operation: () => Prom
     task.lastFinishedAt = new Date()
     task.lastDurationMs = task.lastFinishedAt.getTime() - startedAt.getTime()
   }
-  })
+  }
+  return options.distributed === false ? execute() : runDistributedJob(key, execute)
 }
 
 function taskHealth(task: PlatformTaskState, now: Date): PlatformTaskHealth {
