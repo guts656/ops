@@ -6,6 +6,7 @@ import { authenticate } from '../middleware/authenticate.ts'
 import { requirePermission } from '../middleware/requirePermission.ts'
 import { getOperationsFollowups } from '../data/operationsFollowups'
 import type { AuthRequest } from '../types/auth'
+import { getMonitoringCoverage } from '../data/monitoringCoverage'
 
 const pageSchema = {
   page: z.coerce.number().int().min(1).optional(),
@@ -31,6 +32,10 @@ const agentQuerySchema = z.object({
 
 const router = Router()
 router.use(authenticate)
+
+router.get('/monitoring-coverage', requirePermission(PERMISSIONS.SETTINGS_VIEW), requirePermission(PERMISSIONS.HOSTS_VIEW), requirePermission(PERMISSIONS.LOGS_VIEW), async (_req, res, next) => {
+  try { res.json({ data: await getMonitoringCoverage() }) } catch (error) { next(error) }
+})
 
 router.get('/followups', requirePermission(PERMISSIONS.SETTINGS_VIEW), async (req: AuthRequest, res, next) => {
   try {

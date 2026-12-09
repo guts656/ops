@@ -12,6 +12,7 @@ import { getOperationsFollowups } from '../api/platformOperations'
 import type { OperationsFollowups as Followups } from '../types/platformOperations'
 import { OperationsFollowups } from '../components/OperationsFollowups'
 import { getErrorMessage } from '../api/http'
+import { MonitoringCoverage } from '../components/MonitoringCoverage'
 
 const taskHealthMeta = {
   healthy: { label: '正常', color: 'green' },
@@ -228,7 +229,7 @@ export default function PlatformOperations() {
           <Button icon={<ReloadOutlined />} loading={overviewLoading} onClick={() => void refreshAll()}>刷新</Button>
         </Flex>
       </Card>
-      <Tabs items={[{ key: 'runtime', label: '平台运行状态', children: overviewContent }, { key: 'deliveries', label: '告警投递明细', children: deliveryContent }, { key: 'agents', label: 'Agent 版本治理', children: agentContent }]} />
+      <Tabs destroyOnHidden items={[{ key: 'runtime', label: '平台运行状态', children: overviewContent }, { key: 'deliveries', label: '告警投递明细', children: deliveryContent }, { key: 'agents', label: 'Agent 版本治理', children: agentContent }, { key: 'coverage', label: '监控覆盖', children: <MonitoringCoverage /> }]} />
     </Space>
   )
 }
